@@ -149,6 +149,18 @@ The file (little endian): `RGM1`, u32 the count of meshes; each mesh: u32 corner
 u32 triangles, the corners x, y, z (f32), the triangles' corners (u16 when the mesh
 has at most 65 536 corners, else u32), a colour r, g, b (u8) a triangle.
 
+`RGM2` is the same with each mesh's **horizons** after its colours, 16 bytes a
+corner: a smooth mesh then shadows itself from the strongest directional light
+(a crater's rim on its floor, one lobe of a rock on the other), whichever way the
+light or the mesh turns. For a corner, `up` is the way from the mesh's middle out
+through it; the 16 directions go round `up` from east = y × up (the mesh's x at
+the poles) towards north = up × east; a byte is how high the mesh itself stands
+that way, from -90° (0) to 90° (255) over the plane across `up`. The sun reaches
+the corner when it is above that; the edge is soft over about 7°. The shadow is
+worked out at the corners (as fine as the mesh), also where the host lights
+other meshes a pixel, and a `material` hook gets it in `sun` and `col`. It fits
+meshes that are round their middle and scaled the same on every axis.
+
 Planets are drawn before the shapes, without depth of their own; on a GL host each ball's front is also written into the depth buffer (invisible faces in the scene's triangles), so a shape behind a planet is hidden and one in front of it is not (a ring or an orbit line through a planet).
 
 Planets (`rg.three("planet", …)`) are cast a ray a pixel, so they have no
