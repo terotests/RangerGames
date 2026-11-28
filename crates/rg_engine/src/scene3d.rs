@@ -70,6 +70,8 @@
 //!                      env,                              // 0..1: how much it mirrors the "env" light's
 //!                                                        // ground and sky (polished metal)
 //!                      opacity,                          // 0..1 (1): below 1 a see-through light, a flame
+//!                                                        // (with layer -1 a backdrop: added at the far
+//!                                                        // end, everything else is drawn over it)
 //!                      wy,                               // a turn round world y after rx, ry, rz
 //!                      material: { shader, u },          // a game's mesh() hook per pixel (rg.shader kind
 //!                                                        // "mesh", shaders/README.md; `mtris`)
@@ -1110,6 +1112,13 @@ pub struct Scene {
     /// VR in a headset: the frame's own picture of the scene is not drawn
     /// (each eye's is, by `render_eye`)
     pub eyes_only: bool,
+    /// A JSX world is drawn after this scene (lib.rs): a host that draws by layers gets
+    /// this scene's layer without its see-through triangles, which lib.rs puts in a
+    /// layer of their own after the world's (`through_from`: where they start in `tris`)
+    pub split_through: bool,
+    /// how many of `tris`' numbers, from the first see-through triangle, are backdrop
+    /// faces (see-through objects with a layer below 0): they stay before a JSX world
+    pub through_back: usize,
     /// Smooth lit meshes for per-pixel (Phong) light, only for a host that
     /// draws everything with GL (`unified`): 18 floats a corner, x, y, depth
     /// (as `tris`), the face's own colour r, g, b, the light that is the same
@@ -1299,6 +1308,8 @@ impl Scene {
             tris: Vec::new(),
             eye: None,
             eyes_only: false,
+            split_through: false,
+            through_back: 0,
             globe: None,
             planets: Vec::new(),
             sun: None,
@@ -1816,12 +1827,18 @@ impl Scene {
         }
     }
 
+    /// Where the see-through triangles (depth 2…3, the last ones) that go over a JSX
+    /// world start in `tris` (after the solid ones and the backdrop's).
+    pub fn through_from(&self) -> usize {
+        (0..self.tris.len() / 18).find(|&c| self.tris[c * 18 + 2] >= 1.5).map(|c| c * 18 + self.through_back).unwrap_or(self.tris.len())
+    }
+
     /// The scene without the labels.
     fn draw_shapes(&mut self, out: &mut DrawStream, w: f64, h: f64) {
         if self.gl && self.globe.is_none() && self.planets.is_empty() && self.stars.is_empty() {
             self.render_gl(w, h, true);
             if self.unified {
-                out.scene_layer3d(0, self.tris.len(), !self.ptris.is_empty());
+                out.scene_layer3d(0, if self.split_through { self.through_from() } else { self.tris.len() }, !self.ptris.is_empty());
             }
             self.render_splats(out, w, h);
             return;
@@ -1888,7 +1905,7 @@ impl Scene {
         if self.gl && self.unified {
             // the objects in front of the sky, the globes and the stars, depth-tested
             self.render_gl(w, h, false);
-            out.scene_layer3d(0, self.tris.len(), !self.ptris.is_empty());
+            out.scene_layer3d(0, if self.split_through { self.through_from() } else { self.tris.len() }, !self.ptris.is_empty());
             self.render_splats(out, w, h);
             return;
         }
@@ -2679,8 +2696,11 @@ impl Scene {
                     // faces and far ones first (see `tris`)
                     let z = pts.iter().map(|p| p[2]).sum::<f64>() / pts.len() as f64;
                     let k = o.opacity;
-                    let dd: Vec<V3> = pts.iter().map(|p| [p[0], p[1], d(p[2]) + 2.0]).collect();
-                    glow.push((z, dd, [c[0] * k, c[1] * k, c[2] * k]));
+                    // (layer below 0: a backdrop, at the far end and before the others,
+                    // so that everything else, a JSX world too, is drawn over its light)
+                    let back = o.layer < 0;
+                    let dd: Vec<V3> = pts.iter().map(|p| [p[0], p[1], if back { 2.9999 } else { d(p[2]) + 2.0 }]).collect();
+                    glow.push((if back { z + 1e12 } else { z }, dd, [c[0] * k, c[1] * k, c[2] * k]));
                 } else {
                     fan(&mut tris, &pts, &d, c);
                 }
@@ -2688,9 +2708,15 @@ impl Scene {
             }
         }
         glow.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-        for (_, pts, c) in glow.iter() {
+        let t0 = tris.len();
+        let mut back = 0;
+        for (z, pts, c) in glow.iter() {
             fan(&mut tris, pts, &|z| z, *c);
+            if *z >= 1e11 {
+                back = tris.len() - t0;
+            }
         }
+        self.through_back = back;
         tris.extend_from_slice(&sparks);
         self.drawn = drawn;
         self.tris = tris;
