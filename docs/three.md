@@ -149,6 +149,8 @@ The file (little endian): `RGM1`, u32 the count of meshes; each mesh: u32 corner
 u32 triangles, the corners x, y, z (f32), the triangles' corners (u16 when the mesh
 has at most 65 536 corners, else u32), a colour r, g, b (u8) a triangle.
 
+Planets are drawn before the shapes, without depth of their own; on a GL host each ball's front is also written into the depth buffer (invisible faces in the scene's triangles), so a shape behind a planet is hidden and one in front of it is not (a ring or an orbit line through a planet).
+
 Planets (`rg.three("planet", …)`) are cast a ray a pixel, so they have no
 triangles to drop. Their level instead follows their size smoothly: 0 at
 96 units of radius and over, 1 more each halving of the size. The globe

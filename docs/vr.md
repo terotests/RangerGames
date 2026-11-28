@@ -40,7 +40,7 @@ Options:
 | --- | --- |
 | `scale` | game units in a metre (1: one unit is one metre) |
 | `rig` | `"yaw"` (default): the camera's heading is ahead, the floor stays level; `"full"`: its whole turn (a cockpit that rolls); `"fixed"`: the camera's place only |
-| `panel` | `false`, or `{ visible, distance (m), size (its longer side, m), drop (m below the eyes), follow (true: it comes back in front when the head turns away), hand (`"left"` or `"right"`: the panel is worn on the back of that wrist and read like a watch, `""`: it floats ahead again), offset (on a wrist: `[out from the back of the hand, towards the elbow, towards the thumb]` in m from the grip, default `[0.03, 0.07, 0]`) }` |
+| `panel` | `false`, or `{ visible, distance (m), size (its longer side, m), drop (m below the eyes), follow (true: it comes back in front when the head turns away), hand (`"left"` or `"right"`: the panel is worn on the back of that wrist and read like a watch, `""`: it floats ahead again), offset (on a wrist: `[out from the back of the hand, towards the elbow, towards the thumb]` in m from the grip, default `[0.03, 0.07, 0]`), curve (true: bent round the player, a slice of an upright cylinder of radius `distance`, so that its edges face them as its middle does; `size` is then the arc) }` |
 | `fov` | stereo: the field of view in degrees |
 | `ipd` | stereo: the distance between the eyes in metres (0.063) |
 | `stereo` | how far apart the eyes are against the real ones (1). 0: no depth; 1000: a world in kilometres looks like a model in metres. The head still moves `scale` units a metre |
