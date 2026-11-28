@@ -406,7 +406,9 @@ void main() {
 // pixels. Without it the rim moved in whole (picture) pixels: a far planet's edge crept and jumped back as it
 // came nearer, a wobble the eye sees
   float qd = sqrt(q2) - 1.0; float cover = clamp(0.5 - qd / max(fwidth(qd), 1e-7), 0.0, 1.0);
-  bool soft = !terr && !mesh && meshM < 0.5 && useWin < 0.5;
+// (a detail window's pass too: it used to cut the rim in whole pixels, a stair-stepped horizon while the rim was
+// inside the window's reach, up to about 100 km above the Earth; `ball` is the ball's own pass)
+  bool soft = !terr && !mesh && meshM < 0.5; bool ball = soft && useWin < 0.5;
 // a detail window close by: test the window on the smooth ball first (with a margin for mountains), so that only
 // the pixels it may cover cast the long ray
   if (terr && useWin > 0.5 && !mesh) { vec3 pw = normalize(disc >= 0.0 ? eye + d * (-b - sqrt(disc)) : q); vec2 w0 = lonlat(pw);
@@ -592,7 +594,7 @@ void main() {
   if (fa <= 0.0) discard;
   DEPTH(th); o = vec4(min(c, vec3(1.0)) * fa, fa);
 // the part of an edge pixel the ball leaves: the air behind it
-  if (soft && cover < 1.0 && air > 0.0) o += airSky(d, q, q2, b) * (1.0 - cover);
+  if (ball && cover < 1.0 && air > 0.0) o += airSky(d, q, q2, b) * (1.0 - cover);
 // the rings in front of the ball (behind it they are hidden); at the edge the part the ball leaves sees them too
   if (tr > 0.0 && (tr < th || cover < 1.0)) { float k = tr < th ? 1.0 : 1.0 - cover; o = rg * k + o * (1.0 - rg.a * k); }
 }
