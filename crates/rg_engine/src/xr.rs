@@ -191,6 +191,14 @@ pub struct Panel {
     pub centre: V3,
     /// the game's height / width
     pub aspect: f64,
+    /// worn on a wrist: 1 the left hand, 2 the right, 0 not (it floats ahead).
+    /// The panel then lies on the back of that wrist, read like a watch.
+    pub hand: u8,
+    /// on a wrist: its centre from the grip, in metres: along the back of the
+    /// hand's outward way, towards the elbow, towards the thumb
+    pub offset: V3,
+    /// on a wrist: its right, up and the way it faces, from the grip's pose
+    pub worn: Option<(V3, V3, V3)>,
     /// bent round the player (a slice of an upright cylinder through the
     /// head, radius `distance`): every part of it as far away and facing them
     pub curve: bool,
@@ -200,7 +208,14 @@ pub struct Panel {
 const CURVE_STRIPS: usize = 24;
 
 impl Panel {
+    /// bent round the player (a panel worn on a wrist stays flat)
+    fn bent(&self) -> bool {
+        self.curve && self.worn.is_none()
+    }
     fn axes(&self) -> (V3, V3, V3) {
+        if let Some(w) = self.worn {
+            return w;
+        }
         let (s, c) = self.yaw.sin_cos();
         let right = [c, 0.0, -s];
         // (yaw 0: the panel ahead on -z, its right +x, facing +z)
@@ -223,7 +238,7 @@ impl Panel {
     pub fn at(&self, a: f64, b: f64) -> V3 {
         let (r, u, n) = self.axes();
         let y = mul(u, (0.5 - b) * self.height());
-        if !self.curve {
+        if !self.bent() {
             return add(add(self.centre, mul(r, (a - 0.5) * self.width())), y);
         }
         let rad = self.distance.max(0.1);
@@ -234,7 +249,7 @@ impl Panel {
     /// The panel's right and the way to the player at (a, b) (bent: they turn with it)
     pub fn local_axes(&self, a: f64) -> (V3, V3, V3) {
         let (r, u, n) = self.axes();
-        if !self.curve {
+        if !self.bent() {
             return (r, u, n);
         }
         let phi = (a - 0.5) * self.width() / self.distance.max(0.1);
@@ -247,7 +262,7 @@ impl Panel {
             return None;
         }
         let (r, u, n) = self.axes();
-        if self.curve {
+        if self.bent() {
             // the ray against the upright cylinder round the axis, from inside
             let rad = self.distance.max(0.1);
             let axis = add(self.centre, mul(n, rad));
@@ -389,7 +404,7 @@ impl Xr {
             hands: Vec::new(),
             scale: 1.0,
             rig: Rig::Yaw,
-            panel: Panel { visible: true, distance: 1.3, size: 1.0, drop: 0.1, follow: true, yaw: 0.0, centre: [0.0, -0.15, -1.4], aspect: 16.0 / 9.0, curve: false },
+            panel: Panel { visible: true, distance: 1.3, size: 1.0, drop: 0.1, follow: true, yaw: 0.0, centre: [0.0, -0.15, -1.4], aspect: 16.0 / 9.0, hand: 0, offset: [0.03, 0.07, 0.0], worn: None, curve: false },
             yaw0: 0.0,
             p0: [0.0; 3],
             recentre: true,
@@ -434,6 +449,16 @@ impl Xr {
             Json::Obj(_) => {
                 if let Json::Bool(b) = p.get("visible") {
                     self.panel.visible = b;
+                }
+                if let Json::Str(h) = p.get("hand") {
+                    self.panel.hand = match h.as_str() { "left" => 1, "right" => 2, _ => 0 };
+                    if self.panel.hand == 0 {
+                        self.panel.worn = None;
+                    }
+                }
+                let off = p.get("offset").items();
+                if off.len() == 3 {
+                    self.panel.offset = [off[0].as_num(0.03), off[1].as_num(0.07), off[2].as_num(0.0)];
                 }
                 if let Json::Bool(b) = p.get("follow") {
                     self.panel.follow = b;
@@ -546,6 +571,37 @@ impl Xr {
         Pose { p: rotate(back, sub(p.p, self.p0)), q: qmul(back, p.q) }
     }
 
+    /// The panel on a wrist (panel.hand): on the back of that hand's wrist,
+    /// its text upright for an arm held across the chest like reading a
+    /// watch. From the grip's pose (x to the hand's right, y to the thumb,
+    /// -z along the fingers): the left hand's back faces -x, the right's +x;
+    /// the panel's right is along the fingers on the left arm and towards the
+    /// elbow on the right one; its top is away from the thumb. Without that
+    /// hand's pose the panel floats ahead as before.
+    fn wear_panel(&mut self) {
+        let side = match self.panel.hand { 1 => "left", 2 => "right", _ => return };
+        let grip = self.hands.iter().find(|h| h.side == side).and_then(|h| h.grip.or(h.aim));
+        let g = match grip {
+            Some(g) if self.headset() => self.local(g),
+            _ => {
+                if self.panel.worn.take().is_some() {
+                    let h = self.head_r();
+                    self.place_panel(h);
+                }
+                return;
+            }
+        };
+        let sgn = if self.panel.hand == 1 { -1.0 } else { 1.0 };
+        let faces = rotate(g.q, [sgn, 0.0, 0.0]);
+        let right = rotate(g.q, [0.0, 0.0, sgn]);
+        let up = rotate(g.q, [0.0, -1.0, 0.0]);
+        let elbow = rotate(g.q, [0.0, 0.0, 1.0]);
+        let thumb = rotate(g.q, [0.0, 1.0, 0.0]);
+        let o = self.panel.offset;
+        self.panel.centre = add(add(add(g.p, mul(faces, o[0])), mul(elbow, o[1])), mul(thumb, o[2]));
+        self.panel.worn = Some((right, up, faces));
+    }
+
     fn place_panel(&mut self, head: Pose) {
         let yaw = yaw_of(head.q);
         self.panel.yaw = yaw;
@@ -656,6 +712,7 @@ impl Xr {
                 self.place_panel(h2);
             }
         }
+        self.wear_panel();
         if self.held.len() != self.hands.len() {
             self.held = vec![[false; 6]; self.hands.len()];
         }
@@ -825,7 +882,7 @@ impl Xr {
             }
             [hx as f32, hy as f32, 0.0, z as f32, a as f32, (1.0 - b) as f32]
         };
-        let n = if self.panel.curve { CURVE_STRIPS } else { 1 };
+        let n = if self.panel.bent() { CURVE_STRIPS } else { 1 };
         let mut out = Vec::with_capacity(n * 6);
         for k in 0..n {
             let (a0, a1) = (k as f64 / n as f64, (k + 1) as f64 / n as f64);
@@ -1103,6 +1160,29 @@ mod tests {
         let (gx, gy) = p.at.unwrap();
         assert!(gx > 180.0 && gx < 360.0 && gy > 0.0 && gy < 360.0, "{} {}", gx, gy);
         assert!(x.events.iter().any(|e| e.get("button").as_str() == "trigger"));
+    }
+
+    #[test]
+    fn a_panel_worn_on_the_left_wrist_follows_the_grip() {
+        let mut x = Xr::new();
+        x.always = true;
+        x.options(&json::parse(r#"{"panel":{"hand":"left","size":0.4}}"#));
+        let j = json::parse(r#"{"views":[{"p":[0,1.6,0],"q":[0,0,0,1],"t":[1,1,1,1]}],
+            "hands":[{"side":"left","grip":{"p":[-0.2,1.3,-0.3],"q":[0,0,0,1]},"buttons":[0,0,0,0,0,0]}]}"#);
+        x.input(&j, 9.0 / 16.0);
+        x.step(640.0, 360.0);
+        // on the back of the hand (its -x side), a little towards the elbow (+z);
+        // heights are from the recentred head's
+        assert!(close(x.panel.centre, [-0.23, -0.3, -0.23]), "{:?}", x.panel.centre);
+        // looked at from the hand's left: met in its middle, its right along the fingers (-z)
+        let (t, u, v) = x.panel.hit([-1.0, -0.3, -0.23], [1.0, 0.0, 0.0]).unwrap();
+        assert!((t - 0.77).abs() < 1e-6 && (u - 0.5).abs() < 1e-6 && (v - 0.5).abs() < 1e-6, "{} {} {}", t, u, v);
+        let (_, u, _) = x.panel.hit([-1.0, -0.3, -0.33], [1.0, 0.0, 0.0]).unwrap();
+        assert!(u > 0.5, "{}", u);
+        // the hand lost: the panel floats ahead again
+        x.input(&json::parse(r#"{"views":[{"p":[0,1.6,0],"q":[0,0,0,1],"t":[1,1,1,1]}]}"#), 9.0 / 16.0);
+        x.step(640.0, 360.0);
+        assert!(x.panel.worn.is_none() && x.panel.centre[2] < -0.5, "{:?}", x.panel.centre);
     }
 
     #[test]

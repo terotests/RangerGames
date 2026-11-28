@@ -12,7 +12,8 @@
 //!                                     // under water (see `Water`): light and distance take each
 //!                                     // colour away at its own rate (red first), sunlight
 //!                                     // ripples over the faces (caustics); water: false ends it
-//! rg.three("camera", { x, y, z, lookAt: [x, y, z], fov, up: [x, y, z] })
+//! rg.three("camera", { x, y, z, lookAt: [x, y, z], fov, up: [x, y, z], near })
+//!                    near: the near plane in the game's units (0.05); it stays until set again
 //! rg.three("light",  { id, type: "ambient" | "directional" | "point", color, intensity, x, y, z, range })
 //!                    type "env": a still surrounding that objects with env > 0 mirror
 //!                    (a polished hull over a moon): x, y, z the way up, color the ground
@@ -24,6 +25,9 @@
 //!                                               // triangle (else `color`), glow: the triangles drawn
 //!                                               // unlit; smooth: true lights a corner (normals and
 //!                                               // colours averaged, GL); a ship from RangerSpaceshipBuilder
+//!                                               // src: "rocks/eros.rgm" a baked mesh file instead of
+//!                                               // verts, tris and colors (`mesh_file`; part: which of
+//!                                               // its meshes, 0; a lod entry { px, part } takes another)
 //!                             | "dust"         // as puffs with two numbers more a puff (seed, age 0…1):
 //!                                               // a few lumps turning round it and drifting apart with age
 //!                             | "puffs"        // soft round puffs facing the eye (smoke, a cloud):
@@ -66,7 +70,11 @@
 //!                      env,                              // 0..1: how much it mirrors the "env" light's
 //!                                                        // ground and sky (polished metal)
 //!                      opacity,                          // 0..1 (1): below 1 a see-through light, a flame
+//!                                                        // (with layer -1 a backdrop: added at the far
+//!                                                        // end, everything else is drawn over it)
 //!                      wy,                               // a turn round world y after rx, ry, rz
+//!                      material: { shader, u },          // a game's mesh() hook per pixel (rg.shader kind
+//!                                                        // "mesh", shaders/README.md; `mtris`)
 //!                      group })                          // objects of one group (a house) are sorted
 //!                                                        // as one thing by the group's middle, and by
 //!                                                        // layer only among themselves
@@ -127,6 +135,11 @@ fn norm(a: V3) -> V3 {
     let l = dot(a, a).sqrt();
     if l < 1e-12 { [0.0, 0.0, 0.0] } else { mul(a, 1.0 / l) }
 }
+
+/// Floats a corner of `Scene::mtris`.
+pub const MSTRIDE: usize = 22;
+/// Floats of `Scene::menv`.
+pub const MENV: usize = 24;
 
 /// A material's `u` ({ heat: 0.8, tint: [1, 0.5, 0.2] }) as the draw stream
 /// carries it: "heat=0.8;tint=1,0.5,0.2" (names of letters, digits and _,
@@ -224,6 +237,53 @@ fn tri_mesh(a: &Json) -> Mesh {
         m.glow.push(glow_in.binary_search(&i).is_ok());
     }
     m
+}
+
+/// The meshes of a baked mesh file (a mesh's `src`, "RGM1"): made ahead by a
+/// tool, read as they are, with no numbers through the game's script. Little
+/// endian: "RGM1", u32 the count of parts; a part: u32 corners, u32 triangles,
+/// the corners x, y, z (f32), the triangles' three corners (u16 when the part
+/// has at most 65 536 corners, else u32), a colour r, g, b (u8) a triangle.
+/// A file that ends early gives the whole parts before the end.
+fn mesh_file(b: &[u8]) -> Vec<Mesh> {
+    let mut out = Vec::new();
+    if b.len() < 8 || &b[0..4] != b"RGM1" {
+        return out;
+    }
+    let u32_at = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as usize;
+    let parts = u32_at(4).min(64);
+    let mut at = 8;
+    for _ in 0..parts {
+        if at + 8 > b.len() {
+            break;
+        }
+        let (nv, nt) = (u32_at(at), u32_at(at + 4));
+        at += 8;
+        let wide = nv > 65536;
+        let need = nv.saturating_mul(12).saturating_add(nt.saturating_mul(if wide { 12 } else { 6 })).saturating_add(nt.saturating_mul(3));
+        if need > b.len() - at {
+            break;
+        }
+        let verts: Vec<V3> = (0..nv).map(|i| {
+            let f = |k: usize| f32::from_le_bytes([b[at + i * 12 + k], b[at + i * 12 + k + 1], b[at + i * 12 + k + 2], b[at + i * 12 + k + 3]]) as f64;
+            [f(0), f(4), f(8)]
+        }).collect();
+        at += nv * 12;
+        let mut m = Mesh::plain(verts, Vec::with_capacity(nt));
+        let idx = at;
+        at += nt * if wide { 12 } else { 6 };
+        for t in 0..nt {
+            let c: Vec<usize> = (0..3).map(|k| if wide { u32_at(idx + (t * 3 + k) * 4) } else { u16::from_le_bytes([b[idx + (t * 3 + k) * 2], b[idx + (t * 3 + k) * 2 + 1]]) as usize }).collect();
+            if c.iter().any(|&k| k >= nv) {
+                continue;
+            }
+            m.faces.push(c);
+            m.cols.push([b[at + t * 3] as f64 / 255.0, b[at + t * 3 + 1] as f64 / 255.0, b[at + t * 3 + 2] as f64 / 255.0]);
+        }
+        at += nt * 3;
+        out.push(m);
+    }
+    out
 }
 
 fn ring(r: f64, y: f64, n: usize, phase: f64) -> Vec<V3> {
@@ -492,10 +552,11 @@ const AUTO_DETAIL: [(usize, f64); 4] = [(48, f64::MAX), (24, 160.0), (12, 60.0),
 ///   about CSS pixels); `hide: true` draws nothing (too small to see).
 ///   An entry without a shape takes the object's shape and size, so
 ///   `{ px: 30, detail: 8 }` is the same sphere with fewer segments.
+///   `{ px: 400, part: 1 }` is part 1 of the object's baked mesh file (`src`).
 /// - `detail: "auto"` on a sphere, cylinder or cone: 48, 24, 12 and 6
 ///   segments by its size.
 /// - `lodMargin` (0.15): how far past a limit before the form changes.
-fn lod_forms(o: &mut Obj, a: &Json, shape: &str, size: &[f64]) {
+fn lod_forms(o: &mut Obj, a: &Json, shape: &str, size: &[f64], parts: &mut [Option<Mesh>]) {
     let mut forms: Vec<Mesh> = Vec::new();
     let mut px: Vec<f64> = Vec::new();
     let auto = a.get("detail").as_str() == "auto" && matches!(shape, "sphere" | "cylinder" | "cone");
@@ -519,6 +580,9 @@ fn lod_forms(o: &mut Obj, a: &Json, shape: &str, size: &[f64]) {
             }
             let m = if e.get("hide").as_bool() {
                 Mesh::plain(Vec::new(), Vec::new())
+            } else if let Some(m) = (!e.get("part").is_null()).then(|| parts.get_mut(e.get("part").as_num(0.0).max(0.0) as usize).and_then(|m| m.take())).flatten() {
+                // a part of the object's baked mesh file
+                m
             } else {
                 let es = e.get("shape").as_str();
                 let (sh, sz): (String, Vec<f64>) = if es.is_empty() {
@@ -595,6 +659,10 @@ struct Obj {
     burst: Option<Box<crate::burst::Burst>>,
     /// a "splats" object: its baked run and how it lies in the world
     splats: Option<Box<SplatRun>>,
+    /// material.shader: a game's mesh() hook (rg.shader kind "mesh"), "" for the engine's look
+    shader: String,
+    /// material.u as "name=1;tint=1,0.5,0.2" (u_ + name in the GLSL)
+    uniforms: String,
     /// Level of detail (lod.rs): the object's other forms, a coarser one each
     /// step (`lod: [{ px, shape, ... }]` or `detail: "auto"`). forms[i] is
     /// step i's mesh, except the step in use, whose mesh is `mesh` (its slot
@@ -609,6 +677,19 @@ struct Obj {
     lod_r: f64,
     /// how far past a limit the size must go before the step changes (0.15)
     lod_margin: f64,
+}
+
+/// An object's `material: { shader, u }` into its shader name and uniforms.
+fn read_material(a: &Json, shader: &mut String, uniforms: &mut String) {
+    let m = a.get("material");
+    if let Json::Obj(_) = m {
+        if let Json::Str(sh) = m.get("shader") {
+            *shader = sh.clone();
+        }
+        if let Json::Obj(u) = m.get("u") {
+            *uniforms = uniforms_text(&u);
+        }
+    }
 }
 
 /// A "splats" object's run (splats.rs): the file's x, y, z axes in the world,
@@ -991,6 +1072,8 @@ pub struct Scene {
     /// the camera's up (default world up): a ship can roll over
     up: V3,
     fov: f64,
+    /// the near plane, in the game's units (camera `near`; 0.05)
+    near: f64,
     /// polygons drawn in the last frame
     pub drawn: usize,
     /// the host draws depth-tested triangles (set by the engine every frame)
@@ -1010,6 +1093,8 @@ pub struct Scene {
     pub dir: String,
     /// the host draws liquid splats (draw kind 10; set by the engine every frame)
     pub splats_ok: bool,
+    /// the bytes of the mesh file (`src`) the next add reads (lib.rs reads them)
+    pub mesh_bytes: Option<Vec<u8>>,
     /// the bytes of the "splats" file the next add reads (lib.rs reads them)
     pub splat_bytes: Option<Vec<u8>>,
     /// the game's shaders (rg.shader): name and rg_shader key ("" when it failed)
@@ -1027,6 +1112,13 @@ pub struct Scene {
     /// VR in a headset: the frame's own picture of the scene is not drawn
     /// (each eye's is, by `render_eye`)
     pub eyes_only: bool,
+    /// A JSX world is drawn after this scene (lib.rs): a host that draws by layers gets
+    /// this scene's layer without its see-through triangles, which lib.rs puts in a
+    /// layer of their own after the world's (`through_from`: where they start in `tris`)
+    pub split_through: bool,
+    /// how many of `tris`' numbers, from the first see-through triangle, are backdrop
+    /// faces (see-through objects with a layer below 0): they stay before a JSX world
+    pub through_back: usize,
     /// Smooth lit meshes for per-pixel (Phong) light, only for a host that
     /// draws everything with GL (`unified`): 18 floats a corner, x, y, depth
     /// (as `tris`), the face's own colour r, g, b, the light that is the same
@@ -1035,6 +1127,25 @@ pub struct Scene {
     /// (world, unit), shiny, fog 0…1, 0. The host adds the directional lights
     /// of `plights` a pixel (Blinn-Phong, power 24, as `shade_shiny`).
     pub ptris: Vec<f32>,
+    /// the host draws meshes through a game's mesh() hook (rg.shader kind
+    /// "mesh"; set by the engine every frame)
+    pub mesh_ok: bool,
+    /// Meshes with a game's mesh() hook (`material: { shader }`, when
+    /// `mesh_ok`): 22 floats a corner, x, y, depth (as `tris`), the view
+    /// depth z, the place in the world x, y, z, the normal x, y, z (unit,
+    /// towards the eye's side), the engine's colour (lit, fogged) r, g, b, the
+    /// object's own colour r, g, b, the light that is not the sun r, g, b and
+    /// the sun's light without caustics r, g, b (shaders/mesh/mesh.vs).
+    /// Solid: drawn with the scene's depth, before `tris`.
+    pub mtris: Vec<f32>,
+    /// the hooks of `mtris`: rg_shader key, uniforms ("a=1;b=2,3"), first
+    /// corner and corners
+    pub mbatches: Vec<(String, String, usize, usize)>,
+    /// what every hook gets (MENV floats): the eye x, y, z, the water's time,
+    /// water 0/1, its surface, colour r, g, b, absorb r, g, b, scatter, the
+    /// sun's way x, y, z, its colour r, g, b, the sky r, g, b, caustics,
+    /// caustic scale
+    pub menv: Vec<f32>,
     /// the directional lights for `ptris` (at most 4), 8 floats each: the way
     /// to the light x, y, z (unit), intensity, colour r, g, b, the glint's
     /// strength (intensity, at most 1.5); then the fog's colour r, g, b and 0
@@ -1176,9 +1287,14 @@ impl Scene {
             look: [0.0, 0.0, 0.0],
             up: [0.0, 1.0, 0.0],
             fov: 50.0,
+            near: 0.05,
             drawn: 0,
             gl: false,
             unified: false,
+            mesh_ok: false,
+            mtris: Vec::new(),
+            mbatches: Vec::new(),
+            menv: Vec::new(),
             ptris: Vec::new(),
             plights: Vec::new(),
             textures: false,
@@ -1187,10 +1303,13 @@ impl Scene {
             dir: String::new(),
             splats_ok: false,
             splat_bytes: None,
+            mesh_bytes: None,
             shaders: Vec::new(),
             tris: Vec::new(),
             eye: None,
             eyes_only: false,
+            split_through: false,
+            through_back: 0,
             globe: None,
             planets: Vec::new(),
             sun: None,
@@ -1267,6 +1386,8 @@ impl Scene {
                     }
                 }
                 self.fov = a.get("fov").as_num(self.fov);
+                // a world in kilometres seen from a metre away (VR at 1:1) needs it closer
+                self.near = a.get("near").as_num(self.near).clamp(1e-7, 1e6);
             }
             "light" => {
                 let id = a.get("id").as_str();
@@ -1328,6 +1449,8 @@ impl Scene {
                     } else {
                         None
                     },
+                    shader: String::new(),
+                    uniforms: String::new(),
                     forms: Vec::new(),
                     lod_px: Vec::new(),
                     lod_at: 0,
@@ -1335,7 +1458,18 @@ impl Scene {
                     lod_margin: a.get("lodMargin").as_num(0.15).clamp(0.0, 0.9),
                 };
                 let mut o = o;
-                lod_forms(&mut o, a, &shape, &size);
+                // a baked mesh file: the object's mesh is one of its parts
+                let mut parts: Vec<Option<Mesh>> = self.mesh_bytes.take().map(|b| mesh_file(&b)).unwrap_or_default().into_iter().map(Some).collect();
+                if shape == "mesh" && !parts.is_empty() {
+                    let k = a.get("part").as_num(0.0).max(0.0) as usize;
+                    if let Some(m) = parts.get_mut(k).and_then(|m| m.take()) {
+                        o.mesh = m;
+                    }
+                }
+                lod_forms(&mut o, a, &shape, &size, &mut parts);
+                if o.burst.is_none() && o.splats.is_none() {
+                    read_material(a, &mut o.shader, &mut o.uniforms);
+                }
                 self.objs.retain(|x| x.id != id || id.is_empty());
                 self.objs.push(o);
             }
@@ -1366,6 +1500,8 @@ impl Scene {
                     }
                     if let Some(sp) = o.splats.as_mut() {
                         sp.set(a);
+                    } else if o.burst.is_none() {
+                        read_material(a, &mut o.shader, &mut o.uniforms);
                     }
                     if let Some(l) = o.label.as_mut() {
                         l.set(a);
@@ -1486,19 +1622,34 @@ impl Scene {
     /// its colour where the face's normal is near the half-way direction
     /// between the light and the camera (Blinn-Phong, one value per face)
     fn shade_shiny(&self, n: V3, centre: V3, base: V3, shiny: f64, cam: V3, env: f64) -> V3 {
+        let (rest, sun, glint) = self.light_parts(n, centre, shiny, cam, env);
+        let net = match &self.water {
+            Some(w) => w.caustic(centre[0], centre[1], centre[2]),
+            None => 1.0,
+        };
+        let light = add(rest, mul(sun, net));
+        [base[0] * light[0] + glint[0], base[1] * light[1] + glint[1], base[2] * light[2] + glint[2]]
+    }
+
+    /// The light on a point split for `shade_shiny` and the mesh() hooks:
+    /// what is not the sun (ambient, lamps, env), the directional lights'
+    /// (n . l, without the caustics), and the glints; under water each has
+    /// lost colour on its way
+    fn light_parts(&self, n: V3, centre: V3, shiny: f64, cam: V3, env: f64) -> (V3, V3, V3) {
         let mut light = [0.0, 0.0, 0.0];
+        let mut sunl = [0.0, 0.0, 0.0];
         let mut glint = [0.0, 0.0, 0.0];
         let eye = norm(sub(cam, centre));
         // under water the light from above has lost colour on its way down
-        let (down, net) = match &self.water {
-            Some(w) => (w.down(centre[1]), w.caustic(centre[0], centre[1], centre[2])),
-            None => ([1.0; 3], 1.0),
+        let down = match &self.water {
+            Some(w) => w.down(centre[1]),
+            None => [1.0; 3],
         };
         for l in self.lights.iter() {
             let k = match l.kind.as_str() {
                 "ambient" => l.intensity,
                 "env" => 0.0,
-                "directional" => dot(n, norm(l.pos)).max(0.0) * l.intensity * net,
+                "directional" => dot(n, norm(l.pos)).max(0.0) * l.intensity,
                 _ => {
                     let d = sub(l.pos, centre);
                     let dist = dot(d, d).sqrt();
@@ -1521,7 +1672,11 @@ impl Scene {
                 let dist = dot(d, d).sqrt();
                 [l.color[0] * (-w.absorb[0] * dist).exp(), l.color[1] * (-w.absorb[1] * dist).exp(), l.color[2] * (-w.absorb[2] * dist).exp()]
             } else if l.kind == "ambient" || l.kind == "directional" { [l.color[0] * down[0], l.color[1] * down[1], l.color[2] * down[2]] } else { l.color };
-            light = add(light, mul(lc, k));
+            if l.kind == "directional" {
+                sunl = add(sunl, mul(lc, k));
+            } else {
+                light = add(light, mul(lc, k));
+            }
             if shiny > 0.0 && l.kind != "ambient" && l.kind != "env" && k > 0.0 {
                 let to = if l.kind == "directional" { norm(l.pos) } else { norm(sub(l.pos, centre)) };
                 let h = norm(add(to, eye));
@@ -1532,7 +1687,7 @@ impl Scene {
         if env > 0.0 {
             light = add(light, mul(self.env_light(n, eye), env));
         }
-        [base[0] * light[0] + glint[0], base[1] * light[1] + glint[1], base[2] * light[2] + glint[2]]
+        (light, sunl, glint)
     }
 
     /// The part of `shade` that the host's per-pixel light leaves out: the
@@ -1598,6 +1753,8 @@ impl Scene {
         self.tris.clear();
         self.ptris.clear();
         self.plights.clear();
+        self.mtris.clear();
+        self.mbatches.clear();
         if !self.active {
             return;
         }
@@ -1624,6 +1781,8 @@ impl Scene {
     /// a symmetric view (`Eye::symmetric`): its units are `eye.size()`.
     pub fn render_eye_stream(&mut self, eye: crate::xr::Eye, out: &mut DrawStream) {
         self.tris.clear();
+        self.mtris.clear();
+        self.mbatches.clear();
         if !self.active {
             return;
         }
@@ -1668,12 +1827,18 @@ impl Scene {
         }
     }
 
+    /// Where the see-through triangles (depth 2…3, the last ones) that go over a JSX
+    /// world start in `tris` (after the solid ones and the backdrop's).
+    pub fn through_from(&self) -> usize {
+        (0..self.tris.len() / 18).find(|&c| self.tris[c * 18 + 2] >= 1.5).map(|c| c * 18 + self.through_back).unwrap_or(self.tris.len())
+    }
+
     /// The scene without the labels.
     fn draw_shapes(&mut self, out: &mut DrawStream, w: f64, h: f64) {
         if self.gl && self.globe.is_none() && self.planets.is_empty() && self.stars.is_empty() {
             self.render_gl(w, h, true);
             if self.unified {
-                out.scene_layer3d(0, self.tris.len(), !self.ptris.is_empty());
+                out.scene_layer3d(0, if self.split_through { self.through_from() } else { self.tris.len() }, !self.ptris.is_empty());
             }
             self.render_splats(out, w, h);
             return;
@@ -1688,7 +1853,7 @@ impl Scene {
         // the camera, or a VR eye (symmetric there: its middle is w/2, h/2)
         let (eye, r, u, f, focal, _, _) = self.view_basis(w, h);
         self.fog_eye.set(eye);
-        let near = 0.05;
+        let near = self.near;
         if !self.stars.is_empty() {
             // tiny squares, in three brightnesses, each as one path
             let mut groups: [(Vec<f32>, Vec<f32>); 3] = [(Vec::new(), Vec::new()), (Vec::new(), Vec::new()), (Vec::new(), Vec::new())];
@@ -1740,7 +1905,7 @@ impl Scene {
         if self.gl && self.unified {
             // the objects in front of the sky, the globes and the stars, depth-tested
             self.render_gl(w, h, false);
-            out.scene_layer3d(0, self.tris.len(), !self.ptris.is_empty());
+            out.scene_layer3d(0, if self.split_through { self.through_from() } else { self.tris.len() }, !self.ptris.is_empty());
             self.render_splats(out, w, h);
             return;
         }
@@ -1982,7 +2147,7 @@ impl Scene {
         }
         // the camera, or a VR eye (symmetric: its middle is w/2, h/2)
         let (cam, r, u, f, focal, _, _) = self.view_basis(w, h);
-        let near = 0.05;
+        let near = self.near;
         let to_view = |p: V3| -> V3 {
             let d = sub(p, cam);
             [dot(d, r), dot(d, u), dot(d, f)]
@@ -2140,6 +2305,8 @@ impl Scene {
     /// instead (`needs_stream`, `render_eye_stream`).
     pub fn render_eye(&mut self, eye: crate::xr::Eye) {
         self.tris.clear();
+        self.mtris.clear();
+        self.mbatches.clear();
         if !self.active || self.globe.is_some() || !self.planets.is_empty() || !self.stars.is_empty() {
             return;
         }
@@ -2157,6 +2324,8 @@ impl Scene {
     fn render_gl(&mut self, w: f64, h: f64, with_sky: bool) {
         let mut tris: Vec<f32> = Vec::new();
         let mut ptris: Vec<f32> = Vec::new();
+        let mut mtris: Vec<f32> = Vec::new();
+        let mut mbatches: Vec<(String, String, usize, usize)> = Vec::new();
         // (a VR eye takes only triangles: its smooth meshes are lit at the corners)
         let phong = self.unified && self.eye.is_none() && self.water.is_none();
         let mut plights: Vec<f32> = Vec::new();
@@ -2211,7 +2380,7 @@ impl Scene {
                 push(&mut tris, x, y, 1.0, sky_at(x, y, c));
             }
         }
-        let near = 0.05;
+        let near = self.near;
         let to_view = |p: V3| -> V3 {
             let d = sub(p, cam);
             [dot(d, r), dot(d, u), dot(d, f)]
@@ -2409,6 +2578,8 @@ impl Scene {
             // a smooth corner's light is the same for every face round it (shiny
             // glints aside, which use the corner too): worked out once
             let mut vlit: Vec<Option<V3>> = vec![None; vn.len()];
+            // a game's mesh() hook (rg.shader kind "mesh")
+            let mkey = if self.mesh_ok && !o.shader.is_empty() { self.shader_key(&o.shader) } else { "" };
             for (fi, face) in o.mesh.faces.iter().enumerate() {
                 let a = world[face[0]];
                 let b = world[face[1]];
@@ -2443,6 +2614,65 @@ impl Scene {
                     continue;
                 }
                 let (fc, unlit) = o.mesh.face_paint(fi, o.color, o.emissive);
+                if !mkey.is_empty() && o.opacity >= 1.0 {
+                    // per pixel by the hook (see `mtris`); a face cut by the near plane is
+                    // cut here with its corners' values, so it keeps the hook (a sheet of
+                    // water the eye floats in always has such faces)
+                    let flip = if dot(norm(cross(sub(b, a), sub(c, a))), towards) > 0.0 { -1.0 } else { 1.0 };
+                    let corner: Vec<[f32; 18]> = face.iter().map(|&i| {
+                        let p = world[i];
+                        let (nn, base) = if vn.is_empty() { (n, fc) } else { (mul(vn[i], flip), vc[i]) };
+                        let col = match (&self.water, o.wsurf && !vn.is_empty()) {
+                            (Some(wt), true) => self.fogged_at(wt.surface_color(vn[i], p, cam), p),
+                            _ => self.fogged_at(if unlit { base } else { self.shade_shiny(nn, p, base, o.shiny, cam, o.env) }, p),
+                        };
+                        let (rest, sun) = if unlit { ([1.0; 3], [0.0; 3]) } else { let (r, s, _) = self.light_parts(nn, p, 0.0, cam, o.env); (r, s) };
+                        let mut v = [0f32; 18];
+                        for (k, x) in [p, nn, col, base, rest, sun].iter().flatten().enumerate() {
+                            v[k] = *x as f32;
+                        }
+                        v
+                    }).collect();
+                    let (pts, corner) = if view.iter().all(|p| p[2] >= near) {
+                        (pts, corner)
+                    } else {
+                        let mut cp: Vec<V3> = Vec::with_capacity(face.len() + 2);
+                        let mut cc: Vec<[f32; 18]> = Vec::with_capacity(face.len() + 2);
+                        for i in 0..view.len() {
+                            let j = (i + 1) % view.len();
+                            let (pa, pb) = (view[i], view[j]);
+                            if pa[2] >= near {
+                                cp.push(pa);
+                                cc.push(corner[i]);
+                            }
+                            if (pa[2] >= near) != (pb[2] >= near) {
+                                let t = (near - pa[2]) / (pb[2] - pa[2]);
+                                cp.push(add(pa, mul(sub(pb, pa), t)));
+                                let mut v = [0f32; 18];
+                                for k in 0..18 {
+                                    v[k] = corner[i][k] + (corner[j][k] - corner[i][k]) * t as f32;
+                                }
+                                cc.push(v);
+                            }
+                        }
+                        (cp.iter().map(|p| [cx + p[0] / p[2] * focal, cy - p[1] / p[2] * focal, p[2]]).collect(), cc)
+                    };
+                    let start = mtris.len() / MSTRIDE;
+                    for k in 1..pts.len() - 1 {
+                        for &j in [0, k, k + 1].iter() {
+                            let q = pts[j];
+                            mtris.extend_from_slice(&[q[0] as f32, q[1] as f32, d(q[2]) as f32, q[2] as f32]);
+                            mtris.extend_from_slice(&corner[j]);
+                        }
+                    }
+                    let cnt = (pts.len() - 2) * 3;
+                    match mbatches.last_mut() {
+                        Some(bt) if bt.0 == mkey && bt.1 == o.uniforms && bt.2 + bt.3 == start => bt.3 += cnt,
+                        _ => mbatches.push((mkey.to_string(), o.uniforms.clone(), start, cnt)),
+                    }
+                    drawn += 1;
+                    continue;
+                }
                 let dist = dot(towards, towards).sqrt();
                 if !vn.is_empty() && !unlit && o.opacity >= 1.0 && pts.len() == face.len() && view.iter().all(|p| p[2] >= near) {
                     // a colour a corner; the back of a double mesh turns its normals round
@@ -2508,8 +2738,11 @@ impl Scene {
                     // faces and far ones first (see `tris`)
                     let z = pts.iter().map(|p| p[2]).sum::<f64>() / pts.len() as f64;
                     let k = o.opacity;
-                    let dd: Vec<V3> = pts.iter().map(|p| [p[0], p[1], d(p[2]) + 2.0]).collect();
-                    glow.push((z, dd, [c[0] * k, c[1] * k, c[2] * k]));
+                    // (layer below 0: a backdrop, at the far end and before the others,
+                    // so that everything else, a JSX world too, is drawn over its light)
+                    let back = o.layer < 0;
+                    let dd: Vec<V3> = pts.iter().map(|p| [p[0], p[1], if back { 2.9999 } else { d(p[2]) + 2.0 }]).collect();
+                    glow.push((if back { z + 1e12 } else { z }, dd, [c[0] * k, c[1] * k, c[2] * k]));
                 } else {
                     fan(&mut tris, &pts, &d, c);
                 }
@@ -2517,14 +2750,40 @@ impl Scene {
             }
         }
         glow.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-        for (_, pts, c) in glow.iter() {
+        let t0 = tris.len();
+        let mut back = 0;
+        for (z, pts, c) in glow.iter() {
             fan(&mut tris, pts, &|z| z, *c);
+            if *z >= 1e11 {
+                back = tris.len() - t0;
+            }
         }
+        self.through_back = back;
         tris.extend_from_slice(&sparks);
         self.drawn = drawn;
         self.tris = tris;
         self.ptris = ptris;
         self.plights = plights;
+        self.menv = if mtris.is_empty() { Vec::new() } else { self.mesh_env(cam) };
+        self.mtris = mtris;
+        self.mbatches = mbatches;
+    }
+
+    /// What every mesh() hook gets (see `menv`).
+    fn mesh_env(&self, eye: V3) -> Vec<f32> {
+        let w = self.water.unwrap_or(Water::from(&Json::Null, None));
+        let on = if self.water.is_some() { 1.0 } else { 0.0 };
+        let mut v: Vec<f64> = Vec::with_capacity(MENV);
+        v.extend_from_slice(&eye);
+        v.extend_from_slice(&[if self.water.is_some() { w.time } else { 0.0 }, on, w.surface]);
+        v.extend_from_slice(&w.color);
+        v.extend_from_slice(&w.absorb);
+        v.push(w.scatter);
+        v.extend_from_slice(&w.sun);
+        v.extend_from_slice(&w.sun_color);
+        v.extend_from_slice(&w.sky);
+        v.extend_from_slice(&[w.caustics, w.scale]);
+        v.iter().map(|x| *x as f32).collect()
     }
 }
 
@@ -2691,6 +2950,69 @@ mod mesh_tests {
     }
 
     #[test]
+    fn a_mesh_hook_face_cut_by_the_near_plane_keeps_the_hook() {
+        // a floor the eye stands on: it runs from in front of the eye to behind it
+        let mut sc = Scene::new();
+        sc.command("camera", &rg_core::json::parse(r#"{ "x": 0, "y": 1, "z": 0, "lookAt": [0, 0.5, -10] }"#));
+        sc.command("add", &rg_core::json::parse(r##"{ "id": "floor", "shape": "mesh", "color": "#ffffff", "double": true,
+            "verts": [-5,0,-20, 5,0,-20, 5,0,20, -5,0,20], "tris": [0,1,2, 0,2,3],
+            "material": { "shader": "sea" } }"##));
+        sc.gl = true;
+        sc.mesh_ok = true;
+        sc.set_shader("sea", "sea#1");
+        let mut out = DrawStream::new();
+        sc.render(&mut out, 400.0, 400.0);
+        // both faces are cut, both go to the hook and none is left to the engine's look
+        assert!(sc.mtris.len() >= 2 * 3 * MSTRIDE, "{}", sc.mtris.len());
+        assert!(sc.tris.is_empty(), "{}", sc.tris.len());
+        for c in sc.mtris.chunks_exact(MSTRIDE) {
+            // every corner is in front of the eye, on the floor, within its edges
+            assert!(c[3] > 0.0, "{:?}", c);
+            assert!(c[5].abs() < 1e-4 && c[4].abs() <= 5.001 && c[6] < 0.5, "{:?}", c);
+        }
+    }
+
+    #[test]
+    fn a_mesh_hook_gets_world_corners_and_its_uniforms() {
+        let mut sc = Scene::new();
+        sc.command("scene", &rg_core::json::parse(r##"{ "water": { "surface": 2, "color": "#0d4050", "time": 1.5 } }"##));
+        sc.command("camera", &rg_core::json::parse(r#"{ "x": 0, "y": 0, "z": 10, "lookAt": [0, 0, 0] }"#));
+        sc.command("light", &rg_core::json::parse(r#"{ "id": "amb", "type": "ambient", "intensity": 0.2 }"#));
+        sc.command("light", &rg_core::json::parse(r#"{ "id": "sun", "type": "directional", "x": 0, "y": 1, "z": 1, "intensity": 0.9 }"#));
+        sc.command("add", &rg_core::json::parse(r##"{ "id": "floor", "shape": "mesh", "color": "#ffffff",
+            "verts": [-1,-1,0, 1,-1,0, 1,1,0, -1,1,0], "tris": [0,1,2, 0,2,3],
+            "material": { "shader": "sea", "u": { "glow": 2, "tint": [1, 0.5, 0] } } }"##));
+        sc.gl = true;
+        let mut out = DrawStream::new();
+        // no host for it, or the shader not registered: plain triangles
+        sc.render(&mut out, 400.0, 400.0);
+        let plain = sc.tris.len();
+        assert!(sc.mtris.is_empty());
+        sc.mesh_ok = true;
+        sc.render(&mut out, 400.0, 400.0);
+        assert!(sc.mtris.is_empty() && sc.tris.len() == plain);
+        sc.set_shader("sea", "sea#1");
+        sc.render(&mut out, 400.0, 400.0);
+        assert_eq!(sc.mtris.len(), 2 * 3 * MSTRIDE);
+        assert_eq!(sc.tris.len(), plain - 2 * 3 * 6);
+        assert_eq!(sc.mbatches, vec![("sea#1".to_string(), "glow=2;tint=1,0.5,0".to_string(), 0, 6)]);
+        assert_eq!(sc.menv.len(), MENV);
+        // eye, the water's time, water on, its surface
+        assert_eq!(&sc.menv[..6], &[0.0, 0.0, 10.0, 1.5, 1.0, 2.0]);
+        for c in sc.mtris.chunks_exact(MSTRIDE) {
+            // the view depth is the eye's distance along its way; the corner is one of the floor's
+            assert!((c[3] - 10.0).abs() < 1e-4, "{:?}", c);
+            assert!((c[4].abs() - 1.0).abs() < 1e-6 && (c[5].abs() - 1.0).abs() < 1e-6 && c[6] == 0.0, "{:?}", c);
+            // the normal towards the eye, white as its own colour, the sun apart from the rest
+            assert_eq!(&c[7..10], &[0.0, 0.0, 1.0]);
+            assert_eq!(&c[13..16], &[1.0, 1.0, 1.0]);
+            // under water both lights have lost more red than blue
+            assert!(c[19] > 0.0 && c[21] > c[19] * 1.2, "{:?}", c);
+            assert!(c[16] > 0.0 && c[18] > c[16] * 1.2, "{:?}", c);
+        }
+    }
+
+    #[test]
     fn a_planet_hides_the_shapes_behind_it_through_the_depth_buffer() {
         // the planets are drawn before the shapes, without depth: the ball's
         // front goes into the triangles as invisible faces (depth + 2, black)
@@ -2807,6 +3129,38 @@ mod mesh_tests {
         sc.render(&mut out, 400.0, 400.0);
         let n = out.nums.windows(9).filter(|w| w[0] == 6.0 && w[8] > 0.0 && w[8] < 1.0).count();
         assert_eq!(n, 10);
+    }
+
+    #[test]
+    fn a_mesh_comes_from_a_baked_file_with_its_coarser_parts() {
+        // two parts: a tetrahedron (4 corners, 4 triangles) and one triangle
+        let mut f: Vec<u8> = b"RGM1".to_vec();
+        f.extend_from_slice(&2u32.to_le_bytes());
+        let part = |f: &mut Vec<u8>, v: &[[f32; 3]], t: &[[u16; 3]], c: [u8; 3]| {
+            f.extend_from_slice(&(v.len() as u32).to_le_bytes());
+            f.extend_from_slice(&(t.len() as u32).to_le_bytes());
+            for p in v { for x in p { f.extend_from_slice(&x.to_le_bytes()); } }
+            for p in t { for x in p { f.extend_from_slice(&x.to_le_bytes()); } }
+            for _ in t { f.extend_from_slice(&c); }
+        };
+        part(&mut f, &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], &[[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]], [255, 0, 0]);
+        part(&mut f, &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], &[[0, 1, 2]], [0, 255, 0]);
+        let ms = mesh_file(&f);
+        assert_eq!(ms.len(), 2);
+        assert_eq!((ms[0].verts.len(), ms[0].faces.len(), ms[1].faces.len()), (4, 4, 1));
+        assert_eq!(ms[0].face_paint(0, [0.5; 3], false).0, [1.0, 0.0, 0.0]);
+        // cut short: only the whole first part
+        assert_eq!(mesh_file(&f[..f.len() - 2]).len(), 1);
+        assert!(mesh_file(b"nope").is_empty());
+        // in the scene: part 0 is the object, part 1 its coarser form
+        let mut sc = Scene::new();
+        sc.mesh_bytes = Some(f);
+        sc.command("add", &rg_core::json::parse(r#"{ "id": "r", "shape": "mesh", "src": "r.rgm", "lod": [{ "px": 50, "part": 1 }] }"#));
+        let o = sc.objs.iter().find(|o| o.id == "r").unwrap();
+        assert_eq!(o.mesh.faces.len(), 4);
+        assert_eq!(o.forms.len(), 2);
+        assert_eq!(o.forms[1].faces.len(), 1);
+        assert!(sc.mesh_bytes.is_none());
     }
 
     #[test]

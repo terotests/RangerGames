@@ -176,3 +176,245 @@ fn the_script_reads_a_height_picture() {
     let saved = e.vfs.read_text("/save/t.json");
     assert!(saved.contains("0,1.000,"), "{}", saved);
 }
+
+// Toon shading (fiber.rs `Toon`): a sphere lit by one directional light is
+// drawn in a few flat colours (its bands), not a smooth ramp, and with an
+// outline in the outline colour round it; the same sphere without toon has
+// many shades.
+fn sphere_colours(toon: &str) -> (std::collections::HashSet<[u8; 3]>, usize) {
+    let mut e = engine(&format!(r##"
+        function view() {{
+          return <div class="s"><scene3d>
+            <color attach="background" args={{["#ffffff"]}} />
+            <perspectiveCamera position={{[0, 0, 4]}} fov={{50}} />
+            <ambientLight intensity={{0.4}} />
+            <directionalLight position={{[2, 3, 4]}} intensity={{1}} />
+            <mesh name="ball">
+              <sphereGeometry args={{[1, 32, 16]}} />
+              <meshStandardMaterial color="#8060c0" {} />
+            </mesh>
+          </scene3d></div>;
+        }}
+    "##, toon));
+    e.gl3d = true;
+    e.start("t").unwrap();
+    e.frame(16.0).unwrap();
+    let tris = &e.scene.tris;
+    let mut cols = std::collections::HashSet::new();
+    let mut dark = 0;
+    for c in tris.chunks_exact(6) {
+        let k = [(c[3] * 255.0).round() as u8, (c[4] * 255.0).round() as u8, (c[5] * 255.0).round() as u8];
+        if k == [255, 255, 255] {
+            continue; // the background
+        }
+        if k[0] < 40 && k[1] < 40 && k[2] < 50 {
+            dark += 1;
+        } else {
+            cols.insert(k);
+        }
+    }
+    (cols, dark)
+}
+
+#[test]
+fn toon_shading_draws_flat_bands_and_an_outline() {
+    let (plain, plain_dark) = sphere_colours("");
+    let (toon, dark) = sphere_colours(r#"toon={{ bands: 3, outline: 2 }}"#);
+    assert!(plain.len() > 40, "a lit sphere has many shades: {}", plain.len());
+    assert_eq!(plain_dark, 0);
+    assert!(toon.len() <= 3, "three bands: {:?}", toon);
+    assert!(dark > 30, "the outline's corners: {}", dark);
+    // rim light and a highlight are bands of their own
+    let (more, _) = sphere_colours(r##"toon={{ bands: 2, rim: 0.7, rimColor: "#604080", specular: 0.95, outline: 0 }}"##);
+    assert!(more.len() >= 3 && more.len() <= 8, "2 bands × highlight × rim: {:?}", more);
+}
+
+#[test]
+fn toon_settings_read_from_json() {
+    use rg_core::json;
+    use rg_engine::fiber::Toon;
+    let t = Toon::from_json(&json::parse(r#"{ "bands": 4, "outline": 3, "specular": true, "rim": 0.5 }"#)).unwrap();
+    assert_eq!(t.n, 4);
+    assert_eq!(t.line, 3.0);
+    assert!((t.spec - 0.96).abs() < 1e-6 && (t.rim - 0.5).abs() < 1e-6);
+    assert_eq!(t.band(-1.0), 0);
+    assert_eq!(t.band(1.0), 3);
+    assert!(Toon::from_json(&json::Json::Bool(false)).is_none());
+    // a glTF part's extras.toon over the model's settings
+    let mut m = Toon::from_json(&json::Json::Bool(true)).unwrap();
+    m.apply(&json::parse(r#"{ "lit": false, "outline": 0 }"#));
+    assert!(!m.lit && m.line == 0.0 && m.n == 3);
+}
+
+// The Character Studio's cat (games/hahmostudio; built by Trade Frontier's characters/cat/make-cat.mjs):
+// its clip groups are there and its parts carry their toon settings.
+#[test]
+fn the_cat_has_its_clip_groups_and_toon_parts() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/hahmostudio/models/cat.glb");
+    // the model is built from Trade Frontier's private character data: not here in CI
+    let Ok(bytes) = std::fs::read(path) else { eprintln!("no {}: skipped", path); return; };
+    let a = gltf::parse(&bytes, &|_| None).unwrap();
+    let names: Vec<&str> = a.clips.iter().map(|c| c.name.as_str()).collect();
+    for n in ["Idle", "Wave", "Explain", "Think", "Talk", "Blink", "Tail", "FaceSmile"] {
+        assert!(names.contains(&n), "{} in {:?}", n, names);
+    }
+    let parts: Vec<&gltf::Primitive> = a.meshes.iter().flatten().collect();
+    assert!(parts.iter().all(|p| !p.toon.is_null()));
+    // the face's ink: unlit parts, or drawn features on the bones
+    assert!(parts.iter().any(|p| matches!(p.toon.get("lit"), rg_core::json::Json::Bool(false))) || a.nodes.iter().any(|n| !n.features.is_null()), "the face's ink");
+    let pose = gltf::pose(&a, &[(0, 1.0, 1.0), (names.iter().position(|n| *n == "Talk").unwrap(), 0.3, 1.0)]);
+    assert!(pose.iter().all(|(t, r, s)| t.iter().chain(r.iter()).chain(s.iter()).all(|v| v.is_finite())));
+}
+
+#[test]
+fn the_eye_feature_draws_an_almond_iris_pupil_and_lash() {
+    let j = rg_core::json::parse(r##"{ "type": "eye", "at": [0, 0, 0.01], "halfWidth": 0.02, "side": -1, "sclera": "#f1ebe2" }"##);
+    let (art, at) = rg_engine::features::art(&j).expect("an eye");
+    assert_eq!(at, [0.0, 0.0, 0.01]);
+    // sclera, iris, the iris's dark top, pupil (the glint is cut to nothing at 0 size only)
+    assert!(art.fills.len() >= 4, "fills: {}", art.fills.len());
+    // the lash (with its flick) and the lower lid
+    assert_eq!(art.strokes.len(), 2);
+    let lash = &art.strokes[1];
+    assert_eq!(lash.pts.len(), lash.w.len());
+    assert!(lash.w.iter().cloned().fold(0.0f32, f32::max) > 0.003, "the lash swells");
+    assert!(*lash.w.last().unwrap() < 1e-4, "and ends in a point");
+    // mirrored: the outer corner is on the left
+    assert!(art.guides[0].pts.iter().map(|p| p[0]).fold(0.0f32, f32::min) < -0.019);
+    // closed: only the lash line
+    let shut = rg_core::json::parse(r##"{ "type": "eye", "open": 0 }"##);
+    let (art, _) = rg_engine::features::art(&shut).unwrap();
+    assert!(art.fills.is_empty());
+    assert_eq!(art.strokes.len(), 1);
+}
+
+#[test]
+fn the_drawing_feature_makes_closed_curve_fills_and_strokes() {
+    let j = rg_core::json::parse(r##"{ "type": "drawing", "at": [0, 0, 0.01], "steps": 4,
+        "fills": [{ "pts": [[0, 0], [1, 0], [1, 1], [0, 1]], "color": "#ff0000" }],
+        "strokes": [{ "pts": [[0, 0], [0.5, 0.2], [1, 0]], "w": [0, 0.01, 0] }] }"##);
+    let (art, at) = rg_engine::features::art(&j).expect("a drawing");
+    assert_eq!(at, [0.0, 0.0, 0.01]);
+    assert_eq!(art.fills.len(), 1);
+    // 4 control points, 4 steps a span, closed: the curve passes through every control point
+    assert_eq!(art.fills[0].pts.len(), 16);
+    assert!(art.fills[0].pts.iter().step_by(4).zip([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]).all(|(p, q)| (p[0] - q[0]).abs() < 1e-6 && (p[1] - q[1]).abs() < 1e-6));
+    assert_eq!(art.strokes.len(), 1);
+    assert_eq!(art.strokes[0].w, vec![0.0, 0.01, 0.0]);
+}
+
+#[test]
+fn a_drawing_fill_with_a_hole_leaves_the_hole_open() {
+    // a 4 x 4 square with a 2 x 2 hole in the middle: 12 of area, not 16
+    let j = rg_core::json::parse(r##"{ "type": "drawing", "steps": 1,
+        "fills": [{ "pts": [[0, 0], [4, 0], [4, 4], [0, 4]], "holes": [[[1, 1], [3, 1], [3, 3], [1, 3]]], "color": "#ff0000" }] }"##);
+    let (art, _) = rg_engine::features::art(&j).expect("a drawing");
+    let p = &art.fills[0].pts;
+    let tris = rg_engine::features::triangulate(p);
+    let area: f32 = tris.iter().map(|t| { let (a, b, c) = (p[t[0]], p[t[1]], p[t[2]]); ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() * 0.5 }).sum();
+    assert!((area - 12.0).abs() < 1e-3, "area {}", area);
+}
+
+#[test]
+fn a_see_through_scene_object_is_drawn_after_the_jsx_world() {
+    // a beam (rg.three, opacity under 1) and a JSX mesh: the beam's triangles come
+    // after the mesh's, so the host adds the beam's light over the mesh
+    let mut e = engine(r##"
+        rg.three("camera", { pos: [0, 0, 5], target: [0, 0, 0], fov: 50 });
+        rg.three("add", { id: "wall", shape: "box", size: [1, 1, 1], pos: [0, 0, -3], color: "#0000ff" });
+        rg.three("add", { id: "beam", shape: "cone", size: [0.5, 2], pos: [0, 0, 1], color: "#ff0000", emissive: true, opacity: 0.3 });
+        function view() {
+          return <div class="s"><scene3d>
+            <perspectiveCamera position={[0, 0, 5]} fov={50} />
+            <mesh name="ball">
+              <sphereGeometry args={[0.5, 8, 4]} />
+              <meshBasicMaterial color="#00ff00" />
+            </mesh>
+          </scene3d></div>;
+        }
+    "##);
+    e.gl3d = true;
+    e.start("t").unwrap();
+    e.frame(16.0).unwrap();
+    let tris: Vec<&[f32]> = e.scene.tris.chunks_exact(18).collect();
+    let first = tris.iter().position(|t| t[2] >= 1.5).expect("the beam's triangles");
+    assert!(tris[first..].iter().all(|t| t[2] >= 1.5), "the see-through triangles are the last ones");
+    let green = |t: &&[f32]| t[3] < 0.1 && t[4] > 0.9 && t[5] < 0.1;
+    let ball = tris.iter().position(green).expect("the ball's triangles");
+    assert!(ball < first && green(&tris[first - 1]), "the ball is drawn just before the beam");
+    let blue = tris.iter().position(|t| t[5] > 0.5 && t[3] < 0.2 && t[4] < 0.2).expect("the wall's triangles");
+    assert!(blue < ball, "the scene's solid objects stay first");
+}
+
+#[test]
+fn a_spot_light_shows_on_a_spot_lit_mesh_with_a_fine_edge() {
+    // a flat grey wall facing the camera, `spotLit` 0.2, and a red spot light on its middle
+    let scene = |spot: &str| format!(r##"
+        function view() {{
+          return <div class="s"><scene3d>
+            <perspectiveCamera position={{[0, 0, 5]}} fov={{50}} />
+            {}
+            <mesh name="wall">
+              <planeGeometry args={{[4, 4]}} />
+              <meshBasicMaterial color="#808080" spotLit={{0.2}} />
+            </mesh>
+          </scene3d></div>;
+        }}
+    "##, spot);
+    let tris_of = |script: String| {
+        let mut e = engine(&script);
+        e.gl3d = true;
+        e.start("t").unwrap();
+        e.frame(16.0).unwrap();
+        e.scene.tris.clone()
+    };
+    // no spot light: the wall's two triangles, 0.2 of its colour everywhere
+    let dark = tris_of(scene(""));
+    assert_eq!(dark.len(), 2 * 18);
+    let d = dark[3];
+    assert!(d > 0.1 && d < 0.3 && dark.chunks_exact(6).all(|c| (c[3] - d).abs() < 1e-4 && (c[4] - d).abs() < 1e-4), "{}", d);
+    // with it: the wall is cut into many triangles; red is added in the middle, nothing at the corners
+    let lit = tris_of(scene(r##"<spotLight position={[0, 0, 5]} target={[0, 0, 0]} angle={0.15} penumbra={0.5} intensity={2} decay={0} color="#ff0000" />"##));
+    assert!(lit.len() > 100 * 18, "{} triangles", lit.len() / 18);
+    let near = |x: f32, y: f32| lit.chunks_exact(6).min_by(|a, b| ((a[0] - x).powi(2) + (a[1] - y).powi(2)).partial_cmp(&((b[0] - x).powi(2) + (b[1] - y).powi(2))).unwrap()).unwrap().to_vec();
+    let mid = near(100.0, 100.0);
+    assert!(mid[3] > 0.6 && (mid[4] - d).abs() < 1e-3, "{:?}", mid);
+    let corner = near(20.0, 20.0);
+    assert!((corner[3] - d).abs() < 1e-3 && (corner[4] - d).abs() < 1e-3, "{:?}", corner);
+    // the cone's edge is fine: no triangle that the light changes over is long
+    for t in lit.chunks_exact(18) {
+        let (lo, hi) = (t[3].min(t[9]).min(t[15]), t[3].max(t[9]).max(t[15]));
+        if hi - lo > 0.2 {
+            let len = ((t[0] - t[6]).powi(2) + (t[1] - t[7]).powi(2)).sqrt().max(((t[6] - t[12]).powi(2) + (t[7] - t[13]).powi(2)).sqrt());
+            assert!(len < 40.0, "a {} px triangle goes from {} to {}", len, lo, hi);
+        }
+    }
+}
+
+#[test]
+fn a_see_through_backdrop_stays_before_the_jsx_world() {
+    let mut e = engine(r##"
+        rg.three("camera", { pos: [0, 0, 5], target: [0, 0, 0], fov: 50 });
+        rg.three("add", { id: "glow", shape: "box", size: [3, 3, 0.1], pos: [0, 0, -3], color: "#ff0000", emissive: true, opacity: 0.5, layer: -1 });
+        rg.three("add", { id: "beam", shape: "box", size: [0.5, 0.5, 0.5], pos: [0, 0, 1], color: "#0000ff", emissive: true, opacity: 0.5 });
+        function view() {
+          return <div class="s"><scene3d>
+            <perspectiveCamera position={[0, 0, 5]} fov={50} />
+            <mesh name="ball">
+              <sphereGeometry args={[0.5, 8, 4]} />
+              <meshBasicMaterial color="#00ff00" />
+            </mesh>
+          </scene3d></div>;
+        }
+    "##);
+    e.gl3d = true;
+    e.start("t").unwrap();
+    e.frame(16.0).unwrap();
+    let tris: Vec<&[f32]> = e.scene.tris.chunks_exact(18).collect();
+    let red = tris.iter().position(|t| t[3] > 0.3 && t[4] < 0.1 && t[5] < 0.1).expect("the glow");
+    let green = tris.iter().position(|t| t[4] > 0.9 && t[3] < 0.1).expect("the ball");
+    let blue = tris.iter().position(|t| t[5] > 0.3 && t[3] < 0.1 && t[4] < 0.1).expect("the beam");
+    assert!(red < green && green < blue, "glow {} ball {} beam {}", red, green, blue);
+    // the backdrop is at the far end of the see-through depths, so the world is drawn over it
+    assert!(tris[red][2] > 2.999 && tris[blue][2] < 2.999);
+}

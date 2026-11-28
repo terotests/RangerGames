@@ -11,6 +11,14 @@ Sliqtly Games screenshot tool, `?nogl`). This is the same split as M-Files'
 `<sphereGeometry args={[1, 32, 16]} />` has three.js's own vertices.
 
 The older `rg.three("add", …)` commands keep working; a game may use both.
+The two are separate scenes with a camera each (set `rg.three("camera", …)`
+to the same place as the JSX camera), and the `rg.three` scene is drawn first,
+so its solid objects stay behind the JSX world's. Its see-through objects
+(`opacity` under 1: a light beam, a flame) are drawn after the JSX world and
+add their colour to it, so a beam in front of a `<primitive>` lights it.
+A see-through object with `layer: -1` is a backdrop: its light is added at the
+far end, before the JSX world, so everything else is drawn over it (a glow, a
+nebula, rays behind the figures).
 
 A name in the world: `rg.three("add", { id, shape: "label", text, x, y, z,
 size: 14, color, opacity, align: "center" | "left" | "right", dx, dy, weight })`
@@ -67,6 +75,7 @@ function view() {
 | `perspectiveCamera` | `position`, `fov` (75), `near`, `far`, `lookAt={[x, y, z]}`, `up`, `rotation`; the first one (or `makeDefault`) is the camera. Without one: React Three Fiber's default, fov 75 at `[0, 0, 5]` |
 | `orbitControls` | drei's names: `target`, `minDistance`, `maxDistance`, `minPolarAngle`, `maxPolarAngle`, `minAzimuthAngle`, `maxAzimuthAngle`, `enableRotate`, `enableZoom`, `rotateSpeed`, `zoomSpeed`, `autoRotate`, `autoRotateSpeed`, `enabled`. One finger turns, two fingers or the wheel zoom. `rg.orbit.reset()` goes back to the camera's props, `rg.orbit.state()` gives `{target, radius, theta, phi}` |
 | `ambientLight`, `directionalLight`, `pointLight`, `hemisphereLight` | `color` / `skyColor` + `groundColor`, `intensity`, `position`, `target` (directional), `distance`, `decay` (point), or three.js's constructor `args` |
+| `spotLight` | `color`, `intensity`, `position`, `target`, `angle` (the cone's half angle, radians), `penumbra` (0…1: the share of the cone that fades out), `distance`, `decay` (0: the same at any distance), or `args` |
 | `group` | a transform for its children |
 | `mesh` | a `…Geometry` child and a `…Material` child (no geometry: a 1 × 1 × 1 box) |
 | `primitive` | `object={gltf.scene}` (or a `.clone()` of it): a glTF model with its animation |
@@ -87,7 +96,22 @@ props `color`, `emissive`, `emissiveIntensity`, `side` (`THREE.DoubleSide`),
 `flatShading`. Colours: `"#rrggbb"`, `"#rgb"`, names, `0xrrggbb`, `rgb()`,
 `hsl()`, `[r, g, b]`. Lighting is Lambert, per corner, with three.js's
 colour management (sRGB colours lit in linear light); there are no textures,
-shadows or transparency.
+shadows or transparency (but see Toon shading below).
+
+**`spotLit`**: a drawing has no faces to turn towards a light, so a spot light
+shows it only when asked to. `spotLit={0.5}` on a `<primitive>` (a figure of
+drawings) or on a mesh's material (a floor, confetti) makes every colour of it
+`colour × (0.5 + the spot lights there)`: half bright by itself, and each spot
+light's cone adds its colour where it falls, whichever way the faces look.
+The triangles are cut smaller where the light changes (down to about 12
+pixels), so a cone's edge is smooth over big flat fills. It costs triangles:
+a figure in a beam is drawn with a few thousand more.
+
+```tsx
+<spotLight position={[-5, 5, 2]} target={[0, 1, 0]} angle={0.17} penumbra={0.5} intensity={1.3} decay={0} color="#ff4fa8" />
+<primitive object={model} spotLit={0.5} />
+<mesh><planeGeometry args={[4, 4]} /><meshBasicMaterial color="#8f86c8" spotLit={0.2} /></mesh>
+```
 
 ## Level of detail
 
@@ -112,6 +136,18 @@ rg.three("add", { id: "s", shape: "sphere", size: [1], lod: [{ px: 40, detail: 8
 A form changes only once the size has passed its limit by `lodMargin`
 (0.15 = 15 %, per object), so an object at a limit does not flick between
 two forms. `detail: "auto"` works on `sphere`, `cylinder` and `cone`.
+
+A big mesh need not go through the script: `src` names a baked mesh file in the
+game's folder, and a lod entry can take another of the file's meshes by `part`:
+
+```js
+rg.three("add", { id: "rock", shape: "mesh", src: "rocks/eros.rgm", smooth: true,
+  lod: [{ px: 900, part: 1 }, { px: 110, part: 2 }] });
+```
+
+The file (little endian): `RGM1`, u32 the count of meshes; each mesh: u32 corners,
+u32 triangles, the corners x, y, z (f32), the triangles' corners (u16 when the mesh
+has at most 65 536 corners, else u32), a colour r, g, b (u8) a triangle.
 
 Planets are drawn before the shapes, without depth of their own; on a GL host each ball's front is also written into the depth buffer (invisible faces in the scene's triangles), so a shape behind a planet is hidden and one in front of it is not (a ring or an orbit line through a planet).
 
@@ -217,6 +253,48 @@ mixer.addEventListener("marker", (e) => {
 `BackSide`, `DoubleSide`. `import * as THREE from "three"` and
 `import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js"` work, and
 `THREE` is also a global.
+
+## Toon shading
+
+A cartoon look, the way a toon shader draws it, on any mesh or model:
+`<meshToonMaterial>` (three.js's name), `toon` on a mesh's material, or
+`toon` on a `<primitive>`:
+
+```tsx
+<primitive object={cat} toon={{ bands: 3, outline: 2.2, outlineColor: "#1d1528",
+  shadowColor: "#8c74d8", rim: 0.8, rimColor: "#4b3478" }} />
+<mesh><sphereGeometry /><meshToonMaterial color="#cfc3e6" outline={1.5} /></mesh>
+```
+
+| prop | what |
+| --- | --- |
+| `bands` | 2, 3 (default) or 4 even light bands; or `edges` (n·l where a band ends, up to 3) and `levels` (how much of the key light each band gets) |
+| `shadowColor` | tints the fill light (ambient and hemisphere) that the shadow band is lit by |
+| `specular`, `specularColor` | a highlight where n·h is at least this (0.9–0.97: metal, eyes, gems) |
+| `rim`, `rimColor` | rim light where 1 − n·v is at least this (0.8: a thin edge) |
+| `outline`, `outlineColor` | the outline, units wide (about CSS pixels) whatever the distance; 0 / false: none |
+| `lit` | false: the colours drawn flat (ink, glow), outline kept |
+
+The strongest directional light is the key light that the bands cut; the
+ambient and hemisphere lights are a flat fill under it (point lights are
+left out). Every edge (band, highlight, rim) is cut through the triangles
+on the CPU, so each piece is one flat colour and the edges stay sharp
+however big the triangles are; it works the same on the web, the phone's
+GL and the painter (no GPU). The outline is an inverted hull: the
+corners pushed out along their normals and the faces that then look away
+drawn behind the surface, so models want smooth normals (shared corners)
+and no inner part close under an outer one (its hull would show through).
+
+A glTF part's material can carry its own settings in `extras.toon` (same
+fields), over the primitive's: fur, fabric, metal, gems and the face's ink
+of one model each drawn their way. `writeGlb` (`tools/three/glb.mjs`) writes them
+(`writeGlb({ meshes: [{ …, extras: { toon: {…} } }] })`); the Character
+Studio (`games/hahmostudio`) shows a cat built this way, whose face is drawn as 2D
+shapes laid on the head (lines and fills, `lit: false`, no outline) moved by
+face bones for its expressions. The cat's data and its build script are
+kept in the private Trade Frontier repository (`characters/cat/make-cat.mjs`
+writes `games/hahmostudio/models/` here); the studio says so when the model
+is missing.
 
 ## Making a model
 
