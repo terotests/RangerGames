@@ -928,7 +928,13 @@ impl Water {
         let smax = if d[1] > 1e-6 { (depth / d[1]).min(dist) } else { dist };
         let sw = self.sun_water();
         let cs = dot(d, sw).max(0.0);
-        let phase = 0.8 + 0.6 * cs.powi(4) + 0.8 * cs.powi(24);
+        // sea water scatters mostly forwards, and the light comes from above:
+        // little of it turns back up to an eye that looks down. Measured under
+        // water the light from straight below is about a fifth of the light
+        // from the side (and that a tenth of the light from above), so the
+        // deep under a diver is dark. Looking down: 0.3 of the level look
+        // here, on top of the longer way's loss below (st / k).
+        let phase = (0.8 + 0.6 * cs.powi(4) + 0.8 * cs.powi(24)) * (1.0 + 0.7 * d[1].min(0.0));
         let mut o = [0.0; 3];
         for i in 0..3 {
             let st = self.absorb[i] + self.scatter;
@@ -3381,6 +3387,9 @@ mod mesh_tests {
         let dn = w.backdrop(-5.0, [0.0, -1.0, 0.0]);
         let deep = w.backdrop(-40.0, [0.0, 0.0, -1.0]);
         assert!(up[1] > dn[1] * 2.0, "{:?} {:?}", up, dn);
+        // straight down it is well under a third of the level look at the same depth
+        let side = w.backdrop(-5.0, [0.0, 0.0, -1.0]);
+        assert!(dn[2] < side[2] * 0.3 && dn[2] > side[2] * 0.05, "{:?} {:?}", dn, side);
         assert!(deep[1] < level[1] * 0.2 && deep[2] / deep[1] > level[2] / level[1], "{:?} {:?}", deep, level);
         // the surface from below: straight up through Snell's window it is bright
         // (the sky), at a slant beyond ~49° it mirrors the dark water below

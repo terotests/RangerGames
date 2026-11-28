@@ -15,7 +15,8 @@ vec3 water_inscatter(float y0, vec3 d, float dist) {
   float smax = d.y > 1e-6 ? min(depth / d.y, dist) : dist;
   float cs = max(dot(d, water_sun()), 0.0);
   float c2 = cs * cs, c4 = c2 * c2, c8 = c4 * c4;
-  float phase = 0.8 + 0.6 * c4 + 0.8 * c8 * c8 * c8;
+  // looking down the water is dark: little light turns back up (scene3d.rs `inscatter`)
+  float phase = (0.8 + 0.6 * c4 + 0.8 * c8 * c8 * c8) * (1.0 + 0.7 * min(d.y, 0.0));
   vec3 st = rg_absorb + rg_scatter;
   vec3 k = max(st - rg_absorb * d.y, vec3(1e-4));
   vec3 fill = 1.0 - exp(-k * min(smax, 1e5));
