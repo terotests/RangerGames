@@ -2356,8 +2356,10 @@ impl Scene {
                     continue;
                 }
                 let (fc, unlit) = o.mesh.face_paint(fi, o.color, o.emissive);
-                if !mkey.is_empty() && o.opacity >= 1.0 && pts.len() == face.len() && view.iter().all(|p| p[2] >= near) {
-                    // per pixel by the hook (see `mtris`); a face cut by the near plane is drawn below
+                if !mkey.is_empty() && o.opacity >= 1.0 {
+                    // per pixel by the hook (see `mtris`); a face cut by the near plane is
+                    // cut here with its corners' values, so it keeps the hook (a sheet of
+                    // water the eye floats in always has such faces)
                     let flip = if dot(norm(cross(sub(b, a), sub(c, a))), towards) > 0.0 { -1.0 } else { 1.0 };
                     let corner: Vec<[f32; 18]> = face.iter().map(|&i| {
                         let p = world[i];
@@ -2373,6 +2375,30 @@ impl Scene {
                         }
                         v
                     }).collect();
+                    let (pts, corner) = if view.iter().all(|p| p[2] >= near) {
+                        (pts, corner)
+                    } else {
+                        let mut cp: Vec<V3> = Vec::with_capacity(face.len() + 2);
+                        let mut cc: Vec<[f32; 18]> = Vec::with_capacity(face.len() + 2);
+                        for i in 0..view.len() {
+                            let j = (i + 1) % view.len();
+                            let (pa, pb) = (view[i], view[j]);
+                            if pa[2] >= near {
+                                cp.push(pa);
+                                cc.push(corner[i]);
+                            }
+                            if (pa[2] >= near) != (pb[2] >= near) {
+                                let t = (near - pa[2]) / (pb[2] - pa[2]);
+                                cp.push(add(pa, mul(sub(pb, pa), t)));
+                                let mut v = [0f32; 18];
+                                for k in 0..18 {
+                                    v[k] = corner[i][k] + (corner[j][k] - corner[i][k]) * t as f32;
+                                }
+                                cc.push(v);
+                            }
+                        }
+                        (cp.iter().map(|p| [cx + p[0] / p[2] * focal, cy - p[1] / p[2] * focal, p[2]]).collect(), cc)
+                    };
                     let start = mtris.len() / MSTRIDE;
                     for k in 1..pts.len() - 1 {
                         for &j in [0, k, k + 1].iter() {
@@ -2602,6 +2628,29 @@ mod mesh_tests {
         assert!(flat[0] == flat[1] && flat[1] == flat[2], "{:?}", flat);
         let smooth = corners(true);
         assert!(smooth[0] != smooth[1], "{:?}", smooth);
+    }
+
+    #[test]
+    fn a_mesh_hook_face_cut_by_the_near_plane_keeps_the_hook() {
+        // a floor the eye stands on: it runs from in front of the eye to behind it
+        let mut sc = Scene::new();
+        sc.command("camera", &rg_core::json::parse(r#"{ "x": 0, "y": 1, "z": 0, "lookAt": [0, 0.5, -10] }"#));
+        sc.command("add", &rg_core::json::parse(r##"{ "id": "floor", "shape": "mesh", "color": "#ffffff", "double": true,
+            "verts": [-5,0,-20, 5,0,-20, 5,0,20, -5,0,20], "tris": [0,1,2, 0,2,3],
+            "material": { "shader": "sea" } }"##));
+        sc.gl = true;
+        sc.mesh_ok = true;
+        sc.set_shader("sea", "sea#1");
+        let mut out = DrawStream::new();
+        sc.render(&mut out, 400.0, 400.0);
+        // both faces are cut, both go to the hook and none is left to the engine's look
+        assert!(sc.mtris.len() >= 2 * 3 * MSTRIDE, "{}", sc.mtris.len());
+        assert!(sc.tris.is_empty(), "{}", sc.tris.len());
+        for c in sc.mtris.chunks_exact(MSTRIDE) {
+            // every corner is in front of the eye, on the floor, within its edges
+            assert!(c[3] > 0.0, "{:?}", c);
+            assert!(c[5].abs() < 1e-4 && c[4].abs() <= 5.001 && c[6] < 0.5, "{:?}", c);
+        }
     }
 
     #[test]
