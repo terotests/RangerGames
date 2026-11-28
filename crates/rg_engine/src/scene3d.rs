@@ -204,11 +204,15 @@ struct Mesh {
     cols: Vec<V3>,
     /// the faces drawn unlit ("mesh"); empty: the object's `emissive`
     glow: Vec<bool>,
+    /// a baked file's horizons ("RGM2"): for each corner how high the mesh
+    /// itself stands round it, in 16 directions (see `horizon_light`); empty:
+    /// the mesh casts no shadow on itself
+    horizon: Vec<[u8; 16]>,
 }
 
 impl Mesh {
     fn plain(verts: Vec<V3>, faces: Vec<Vec<usize>>) -> Mesh {
-        Mesh { verts, faces, cols: Vec::new(), glow: Vec::new() }
+        Mesh { verts, faces, cols: Vec::new(), glow: Vec::new(), horizon: Vec::new() }
     }
     /// face `f`'s colour and whether it is unlit, given the object's
     fn face_paint(&self, f: usize, color: V3, emissive: bool) -> (V3, bool) {
@@ -244,12 +248,15 @@ fn tri_mesh(a: &Json) -> Mesh {
 /// endian: "RGM1", u32 the count of parts; a part: u32 corners, u32 triangles,
 /// the corners x, y, z (f32), the triangles' three corners (u16 when the part
 /// has at most 65 536 corners, else u32), a colour r, g, b (u8) a triangle.
+/// "RGM2" has after each part's colours its horizons, 16 bytes a corner
+/// (`horizon_light`): the mesh then shadows itself from the sun.
 /// A file that ends early gives the whole parts before the end.
 fn mesh_file(b: &[u8]) -> Vec<Mesh> {
     let mut out = Vec::new();
-    if b.len() < 8 || &b[0..4] != b"RGM1" {
+    if b.len() < 8 || (&b[0..4] != b"RGM1" && &b[0..4] != b"RGM2") {
         return out;
     }
+    let shaded = &b[0..4] == b"RGM2";
     let u32_at = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as usize;
     let parts = u32_at(4).min(64);
     let mut at = 8;
@@ -260,7 +267,7 @@ fn mesh_file(b: &[u8]) -> Vec<Mesh> {
         let (nv, nt) = (u32_at(at), u32_at(at + 4));
         at += 8;
         let wide = nv > 65536;
-        let need = nv.saturating_mul(12).saturating_add(nt.saturating_mul(if wide { 12 } else { 6 })).saturating_add(nt.saturating_mul(3));
+        let need = nv.saturating_mul(12).saturating_add(nt.saturating_mul(if wide { 12 } else { 6 })).saturating_add(nt.saturating_mul(3)).saturating_add(if shaded { nv.saturating_mul(16) } else { 0 });
         if need > b.len() - at {
             break;
         }
@@ -281,9 +288,39 @@ fn mesh_file(b: &[u8]) -> Vec<Mesh> {
             m.cols.push([b[at + t * 3] as f64 / 255.0, b[at + t * 3 + 1] as f64 / 255.0, b[at + t * 3 + 2] as f64 / 255.0]);
         }
         at += nt * 3;
+        if shaded {
+            m.horizon = (0..nv).map(|i| {
+                let mut h = [0u8; 16];
+                h.copy_from_slice(&b[at + i * 16..at + i * 16 + 16]);
+                h
+            }).collect();
+            at += nv * 16;
+        }
         out.push(m);
     }
     out
+}
+
+/// How much of the sun (unit `l`, towards it) reaches a corner with baked
+/// horizons, 0..1. `up` is the way from the mesh's middle out through the
+/// corner (unit), `yv` and `xv` the mesh's own y and x axes in the world.
+/// The 16 directions go round `up` from east = yv x up (xv at the poles)
+/// towards north = up x east; a byte is the height of the mesh's own
+/// horizon that way, -90° (0) to 90° (255) over the plane across `up`.
+/// The edge of the shadow is soft over about 7°: it is known only at corners.
+fn horizon_light(h: &[u8; 16], up: V3, yv: V3, xv: V3, l: V3) -> f64 {
+    let e = cross(yv, up);
+    let east = if dot(e, e) < 1e-12 { xv } else { norm(e) };
+    let north = cross(up, east);
+    let (le, ln, lu) = (dot(l, east), dot(l, north), dot(l, up));
+    let elev = lu.atan2((le * le + ln * ln).sqrt());
+    let f = (ln.atan2(le) / std::f64::consts::TAU * 16.0).rem_euclid(16.0);
+    let i = (f as usize).min(15);
+    let t = f - i as f64;
+    let ang = |b: u8| (b as f64 / 255.0 - 0.5) * std::f64::consts::PI;
+    let hz = ang(h[i]) * (1.0 - t) + ang(h[(i + 1) % 16]) * t;
+    let k = ((elev - hz) / 0.12 + 0.5).clamp(0.0, 1.0);
+    k * k * (3.0 - 2.0 * k)
 }
 
 fn ring(r: f64, y: f64, n: usize, phase: f64) -> Vec<V3> {
@@ -1628,13 +1665,19 @@ impl Scene {
     /// its colour where the face's normal is near the half-way direction
     /// between the light and the camera (Blinn-Phong, one value per face)
     fn shade_shiny(&self, n: V3, centre: V3, base: V3, shiny: f64, cam: V3, env: f64) -> V3 {
+        self.shade_sunlit(n, centre, base, shiny, cam, env, 1.0)
+    }
+
+    /// `shade_shiny` with `lit` (0..1) of the directional lights reaching the
+    /// point (a mesh's own shadow, `horizon_light`)
+    fn shade_sunlit(&self, n: V3, centre: V3, base: V3, shiny: f64, cam: V3, env: f64, lit: f64) -> V3 {
         let (rest, sun, glint) = self.light_parts(n, centre, shiny, cam, env);
         let net = match &self.water {
             Some(w) => w.caustic(centre[0], centre[1], centre[2]),
             None => 1.0,
         };
-        let light = add(rest, mul(sun, net));
-        [base[0] * light[0] + glint[0], base[1] * light[1] + glint[1], base[2] * light[2] + glint[2]]
+        let light = add(rest, mul(sun, net * lit));
+        [base[0] * light[0] + glint[0] * lit, base[1] * light[1] + glint[1] * lit, base[2] * light[2] + glint[2] * lit]
     }
 
     /// The light on a point split for `shade_shiny` and the mesh() hooks:
@@ -2581,9 +2624,21 @@ impl Scene {
             } else {
                 (Vec::new(), Vec::new())
             };
+            // a baked mesh's own shadow: how much of the strongest directional light
+            // reaches each corner (`horizon_light`); 1 without horizons
+            let vsun: Vec<f64> = match self.lights.iter().filter(|l| l.kind == "directional").max_by(|a, b| a.intensity.partial_cmp(&b.intensity).unwrap_or(std::cmp::Ordering::Equal)) {
+                Some(sunl) if !vn.is_empty() && o.mesh.horizon.len() == world.len() => {
+                    let l = norm(sunl.pos);
+                    let (yv, xv) = (norm(sub(turned(o, [0.0, 1.0, 0.0]), o.pos)), norm(sub(turned(o, [1.0, 0.0, 0.0]), o.pos)));
+                    world.iter().zip(o.mesh.horizon.iter()).map(|(p, h)| horizon_light(h, norm(sub(*p, o.pos)), yv, xv, l)).collect()
+                }
+                _ => Vec::new(),
+            };
+            let sun_at = |i: usize| vsun.get(i).copied().unwrap_or(1.0);
             // a smooth corner's light is the same for every face round it (shiny
             // glints aside, which use the corner too): worked out once
             let mut vlit: Vec<Option<V3>> = vec![None; vn.len()];
+            let mut vhook: Vec<Option<[f32; 18]>> = vec![None; vn.len()];
             // a game's mesh() hook (rg.shader kind "mesh")
             let mkey = if self.mesh_ok && !o.shader.is_empty() { self.shader_key(&o.shader) } else { "" };
             for (fi, face) in o.mesh.faces.iter().enumerate() {
@@ -2626,16 +2681,25 @@ impl Scene {
                     // water the eye floats in always has such faces)
                     let flip = if dot(norm(cross(sub(b, a), sub(c, a))), towards) > 0.0 { -1.0 } else { 1.0 };
                     let corner: Vec<[f32; 18]> = face.iter().map(|&i| {
+                        // (a smooth corner seen from its front is the same for every face round it)
+                        if flip > 0.0 {
+                            if let Some(Some(v)) = vhook.get(i) {
+                                return *v;
+                            }
+                        }
                         let p = world[i];
                         let (nn, base) = if vn.is_empty() { (n, fc) } else { (mul(vn[i], flip), vc[i]) };
                         let col = match (&self.water, o.wsurf && !vn.is_empty()) {
                             (Some(wt), true) => self.fogged_at(wt.surface_color(vn[i], p, cam), p),
-                            _ => self.fogged_at(if unlit { base } else { self.shade_shiny(nn, p, base, o.shiny, cam, o.env) }, p),
+                            _ => self.fogged_at(if unlit { base } else { self.shade_sunlit(nn, p, base, o.shiny, cam, o.env, sun_at(i)) }, p),
                         };
-                        let (rest, sun) = if unlit { ([1.0; 3], [0.0; 3]) } else { let (r, s, _) = self.light_parts(nn, p, 0.0, cam, o.env); (r, s) };
+                        let (rest, sun) = if unlit { ([1.0; 3], [0.0; 3]) } else { let (r, s, _) = self.light_parts(nn, p, 0.0, cam, o.env); (r, mul(s, sun_at(i))) };
                         let mut v = [0f32; 18];
                         for (k, x) in [p, nn, col, base, rest, sun].iter().flatten().enumerate() {
                             v[k] = *x as f32;
+                        }
+                        if flip > 0.0 && i < vhook.len() {
+                            vhook[i] = Some(v);
                         }
                         v
                     }).collect();
@@ -2683,8 +2747,9 @@ impl Scene {
                 if !vn.is_empty() && !unlit && o.opacity >= 1.0 && pts.len() == face.len() && view.iter().all(|p| p[2] >= near) {
                     // a colour a corner; the back of a double mesh turns its normals round
                     let flip = if dot(norm(cross(sub(b, a), sub(c, a))), towards) > 0.0 { -1.0 } else { 1.0 };
-                    if phong {
+                    if phong && vsun.is_empty() {
                         // per-pixel light (see `ptris`): what a corner needs for it
+                        // (a mesh with its own shadow is lit at the corners instead)
                         let corner: Vec<[f32; 15]> = face.iter().map(|&i| {
                             let n = mul(vn[i], flip);
                             let e = norm(sub(cam, world[i]));
@@ -2717,13 +2782,13 @@ impl Scene {
                             match vlit[i] {
                                 Some(c) => c,
                                 None => {
-                                    let c = self.shade_shiny(vn[i], world[i], vc[i], o.shiny, cam, o.env);
+                                    let c = self.shade_sunlit(vn[i], world[i], vc[i], o.shiny, cam, o.env, sun_at(i));
                                     vlit[i] = Some(c);
                                     c
                                 }
                             }
                         } else {
-                            self.shade_shiny(mul(vn[i], flip), world[i], vc[i], o.shiny, cam, o.env)
+                            self.shade_sunlit(mul(vn[i], flip), world[i], vc[i], o.shiny, cam, o.env, sun_at(i))
                         };
                         self.fogged_at(lit, world[i])
                     }).collect();
@@ -2791,6 +2856,21 @@ impl Scene {
         v.extend_from_slice(&[w.caustics, w.scale]);
         v.iter().map(|x| *x as f32).collect()
     }
+}
+
+/// An object's own point in the world (three.js's XYZ order, then the world
+/// turn wy), as the corners of its mesh go.
+fn turned(o: &Obj, v: V3) -> V3 {
+    let (sx, cx) = o.rot[0].sin_cos();
+    let (sy, cy) = o.rot[1].sin_cos();
+    let (sz, cz) = o.rot[2].sin_cos();
+    let (sw, cw) = o.wy.sin_cos();
+    let p = [v[0] * o.scale[0], v[1] * o.scale[1], v[2] * o.scale[2]];
+    let p = [p[0] * cz - p[1] * sz, p[0] * sz + p[1] * cz, p[2]];
+    let p = [p[0] * cy + p[2] * sy, p[1], -p[0] * sy + p[2] * cy];
+    let p = [p[0], p[1] * cx - p[2] * sx, p[1] * sx + p[2] * cx];
+    let p = if o.wy != 0.0 { [p[0] * cw + p[2] * sw, p[1], -p[0] * sw + p[2] * cw] } else { p };
+    add(p, o.pos)
 }
 
 /// The colour quantized to 0..255 channels, so that close shades merge.
@@ -3167,6 +3247,59 @@ mod mesh_tests {
         assert_eq!(o.forms.len(), 2);
         assert_eq!(o.forms[1].faces.len(), 1);
         assert!(sc.mesh_bytes.is_none());
+    }
+
+    #[test]
+    fn a_baked_mesh_with_horizons_shadows_itself() {
+        // a tetrahedron round the middle; the sun from +x. With every horizon at the
+        // top (255) no sun reaches a corner, with every one at the bottom (0) all of it
+        let file = |hz: Option<u8>| -> Vec<u8> {
+            let mut f: Vec<u8> = if hz.is_some() { b"RGM2".to_vec() } else { b"RGM1".to_vec() };
+            f.extend_from_slice(&1u32.to_le_bytes());
+            let v: [[f32; 3]; 4] = [[1.0, 1.0, 1.0], [1.0, -1.0, -1.0], [-1.0, 1.0, -1.0], [-1.0, -1.0, 1.0]];
+            let t: [[u16; 3]; 4] = [[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]];
+            f.extend_from_slice(&4u32.to_le_bytes());
+            f.extend_from_slice(&4u32.to_le_bytes());
+            for p in v.iter() { for x in p { f.extend_from_slice(&x.to_le_bytes()); } }
+            for p in t.iter() { for x in p { f.extend_from_slice(&x.to_le_bytes()); } }
+            for _ in t.iter() { f.extend_from_slice(&[255, 255, 255]); }
+            if let Some(h) = hz { for _ in 0..4 * 16 { f.push(h); } }
+            f
+        };
+        assert_eq!(mesh_file(&file(Some(9)))[0].horizon.len(), 4);
+        assert!(mesh_file(&file(None))[0].horizon.is_empty());
+        // cut short inside the horizons: no part
+        let whole = file(Some(9));
+        assert!(mesh_file(&whole[..whole.len() - 1]).is_empty());
+        let light = |hz: Option<u8>, unified: bool| -> f32 {
+            let mut sc = Scene::new();
+            sc.command("camera", &rg_core::json::parse(r#"{ "x": 6, "y": 0, "z": 6, "lookAt": [0, 0, 0] }"#));
+            sc.command("light", &rg_core::json::parse(r#"{ "id": "amb", "type": "ambient", "intensity": 0.2 }"#));
+            sc.command("light", &rg_core::json::parse(r#"{ "id": "sun", "type": "directional", "x": 1, "y": 0, "z": 0, "intensity": 1 }"#));
+            sc.mesh_bytes = Some(file(hz));
+            sc.command("add", &rg_core::json::parse(r##"{ "id": "r", "shape": "mesh", "src": "r.rgm", "smooth": true, "ry": 0.3 }"##));
+            sc.gl = true;
+            sc.unified = unified;
+            sc.render(&mut DrawStream::new(), 400.0, 400.0);
+            assert!(unified && hz.is_none() || !sc.tris.is_empty());
+            (0..sc.tris.len() / 6).map(|i| sc.tris[i * 6 + 3]).fold(0.0, f32::max)
+        };
+        let (plain, open, shut) = (light(None, false), light(Some(0), false), light(Some(255), false));
+        assert!(plain > 0.5, "{}", plain);
+        assert!((open - plain).abs() < 1e-6, "{} {}", open, plain);
+        // (what is left is the light that is not the sun)
+        assert!(shut < open - 0.3, "{} {}", shut, open);
+        // an all-GL host lights it at the corners too (its per-pixel light knows no shadow)
+        assert!((light(Some(255), true) - shut).abs() < 1e-6);
+        // the horizon's edge: the sun 30° up in direction 0 (east)
+        let (up, yv, xv) = ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+        let east = norm(cross(yv, up));
+        let l = norm(add(mul(east, 30f64.to_radians().cos()), mul(up, 30f64.to_radians().sin())));
+        let at = |deg: f64| [((deg / 180.0 + 0.5) * 255.0).round() as u8; 16];
+        assert!(horizon_light(&at(10.0), up, yv, xv, l) > 0.99);
+        assert!(horizon_light(&at(50.0), up, yv, xv, l) < 0.01);
+        let half = horizon_light(&at(30.0), up, yv, xv, l);
+        assert!(half > 0.4 && half < 0.6, "{}", half);
     }
 
     #[test]
