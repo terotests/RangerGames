@@ -364,6 +364,9 @@ pub struct Engine {
     pub terrain: bool,
     /// the host draws baked particle runs as liquid splats (draw kind 10)
     pub splats: bool,
+    /// the host draws meshes through a game's mesh() hook (`scene.mtris`;
+    /// rg_gl does, the web's gl3d.js on WebGL2)
+    pub meshes: bool,
     /// the game's `<scene3d>`: three.js's names, read as React Three Fiber
     /// reads JSX (fiber.rs), drawn with the scene above
     pub world: Rc<RefCell<fiber::World>>,
@@ -392,7 +395,7 @@ pub struct Engine {
     /// the last eye drawn (`xr_eye`): the controllers' rays and cursor, and
     /// the panel's corners in clip space
     pub xr_over: Vec<f32>,
-    pub xr_panel: Option<[[f32; 4]; 4]>,
+    pub xr_panel: Option<Vec<[f32; 6]>>,
     /// VR: an eye with planets, stars or particle runs is a whole draw stream
     /// (`xr_eye` makes it): this, with its triangles in `scene.tris`, and
     /// `xr_view` = its units' width and height and where the eye's own view
@@ -420,6 +423,7 @@ impl Engine {
             detail: false,
             terrain: false,
             splats: false,
+            meshes: false,
             world: Rc::new(RefCell::new(fiber::World::new())),
             fluid: fluid::Sim::new(),
             measure: Vec::new(),
@@ -1444,17 +1448,35 @@ impl Engine {
                 self.scene.splats_ok = self.splats;
                 // VR: the 3D is drawn per eye (stereo here, a headset's by xr_eye)
                 let stereo = self.xr.mode == xr::Mode::Stereo && self.xr.eyes_on() && self.gl3d;
+                // (the stereo picture is one list of triangles: no hooks there)
+                self.scene.mesh_ok = self.gl3d && (self.gl_all || self.meshes) && !stereo;
                 let eyes = stereo || self.xr.immersive();
                 self.scene.eyes_only = eyes;
                 self.world.borrow_mut().eyes_only = eyes;
+                self.scene.split_through = !reply.get("scene3d").is_null();
                 self.scene.render(&mut self.draw, self.ui.width, self.ui.height);
                 let t0 = self.scene.tris.len();
                 self.world.borrow_mut().render(&reply.get("scene3d"), self.ui.width, self.ui.height, self.gl3d, &mut self.draw, &mut self.scene.tris);
+                // The rg.three scene's see-through faces (a light beam, a flame: depth 2…3,
+                // the last of its triangles) go after the JSX world's faces: the host adds
+                // their colour to what is drawn before them, so a beam in front of a
+                // <primitive> lights it instead of hiding it. (Not for a host that draws
+                // the two as layers of their own, by ranges of the triangles.)
+                if self.gl3d && !self.gl_all && t0 > 0 && self.scene.tris.len() > t0 {
+                    let from = self.scene.through_from().min(t0);
+                    let through: Vec<f32> = self.scene.tris.drain(from..t0).collect();
+                    self.scene.tris.extend(through);
+                }
                 if stereo {
                     self.stereo_tris();
                 }
                 if self.gl3d && self.gl_all {
                     self.draw.layer3d(t0, self.scene.tris.len());
+                    // (by layers: the scene's see-through triangles as a layer after the world's)
+                    if self.scene.split_through {
+                        let from = self.scene.through_from().min(t0);
+                        self.draw.layer3d(from, t0);
+                    }
                 }
                 self.lend_files(false);
                 self.fluid.render(&mut self.draw, self.ui.width, self.ui.height);

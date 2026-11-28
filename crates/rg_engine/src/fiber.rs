@@ -271,6 +271,7 @@ enum LightKind {
     Directional,
     Point,
     Hemisphere,
+    Spot,
 }
 
 #[derive(Clone, Copy)]
@@ -283,6 +284,29 @@ struct Light {
     v: V3,
     distance: f32,
     decay: f32,
+    /// spot: the direction it shines in, and the cosines of the cone's outer
+    /// edge and of where the full light starts (angle, penumbra)
+    dir: V3,
+    cone: [f32; 2],
+}
+
+impl Light {
+    /// A spot light's share at `p`: 0 outside the cone, 1 in its middle, less with distance.
+    fn spot(&self, pos: V3, dir: V3, p: V3) -> f32 {
+        let d = sub(p, pos);
+        let dist = dot(d, d).sqrt().max(1e-4);
+        let c = dot(d, dir) / dist;
+        if c <= self.cone[0] {
+            return 0.0;
+        }
+        let k = ((c - self.cone[0]) / (self.cone[1] - self.cone[0]).max(1e-5)).min(1.0);
+        let mut fall = if self.decay > 0.0 { 1.0 / dist.powf(self.decay).max(0.01) } else { 1.0 };
+        if self.distance > 0.0 {
+            let x = (1.0 - (dist / self.distance).powi(4)).clamp(0.0, 1.0);
+            fall *= x * x;
+        }
+        k * k * (3.0 - 2.0 * k) * fall * self.intensity
+    }
 }
 
 #[derive(Clone)]
@@ -294,6 +318,8 @@ struct Mat {
     side: u8,
     flat: bool,
     toon: Option<Toon>,
+    /// `spotLit`: see `Item::spot`
+    spot: f32,
 }
 
 /// Cel shading and an outline (`<meshToonMaterial>`, `toon` on a mesh's
@@ -502,6 +528,12 @@ struct Item {
     /// a brush stroke: `pos` are its Catmull-Rom control points and these
     /// their widths (model units), drawn as a ribbon (see `brush_ribbon`)
     brush: Option<Rc<Vec<f32>>>,
+    /// `spotLit`: 0 and up, the item's own colours are shown by the scene's spot
+    /// lights whatever way its faces look (a drawing on a card, a floor): each
+    /// colour times (this + the spot lights there), a pixel-fine edge to each
+    /// light's cone (the triangles are cut smaller where the light changes).
+    /// Below 0: lit as its material says.
+    spot: f32,
 }
 
 struct ModelInst {
@@ -515,6 +547,8 @@ struct ModelInst {
     turns: Vec<(usize, [f32; 4], V3)>,
     ik: Vec<crate::rig::Ik>,
     look: Option<V3>,
+    /// `spotLit` on the `<primitive>`: see `Item::spot`
+    spot: f32,
 }
 
 /// One model's drawing kept for the next frame: if nothing about it or the
@@ -819,6 +853,7 @@ impl World {
                     "ambientLight" => LightKind::Ambient,
                     "directionalLight" => LightKind::Directional,
                     "hemisphereLight" => LightKind::Hemisphere,
+                    "spotLight" => LightKind::Spot,
                     _ => LightKind::Point,
                 };
                 let target = prop(a, "target").and_then(arr3).unwrap_or([0.0; 3]);
@@ -831,9 +866,14 @@ impl World {
                     }
                     _ => p,
                 };
+                let spot = matches!(kind, LightKind::Spot);
                 let distance = prop(a, "distance").or(av.get(2)).map(|v| v.as_num(0.0) as f32).unwrap_or(0.0);
-                let decay = prop(a, "decay").or(av.get(3)).map(|v| v.as_num(2.0) as f32).unwrap_or(2.0);
-                ctx.lights.push(Light { kind, color: c, ground, intensity, v, distance, decay });
+                let decay = prop(a, "decay").or(av.get(if spot { 5 } else { 3 })).map(|v| v.as_num(2.0) as f32).unwrap_or(2.0);
+                // a spot light: three.js's angle (the cone's half angle) and penumbra (the share of it that fades)
+                let angle = (prop(a, "angle").or(if spot { av.get(3) } else { None }).map(|v| v.as_num(1.0) as f32).unwrap_or(std::f32::consts::FRAC_PI_3)).clamp(0.001, 1.57);
+                let pen = (prop(a, "penumbra").or(if spot { av.get(4) } else { None }).map(|v| v.as_num(0.0) as f32).unwrap_or(0.0)).clamp(0.0, 1.0);
+                let dir = if spot { norm(sub(target, p)) } else { [0.0, -1.0, 0.0] };
+                ctx.lights.push(Light { kind, color: c, ground, intensity, v, distance, decay, dir, cone: [angle.cos(), (angle * (1.0 - pen)).cos().max(angle.cos() + 1e-4)] });
                 return;
             }
             _ => {}
@@ -847,7 +887,7 @@ impl World {
         match t.as_str() {
             "mesh" => {
                 let mut geo: Option<Rc<Geo>> = None;
-                let mut mat = Mat { color: [1.0; 3], emissive: [0.0; 3], kind: 0, side: 0, flat: false, toon: None };
+                let mut mat = Mat { color: [1.0; 3], emissive: [0.0; 3], kind: 0, side: 0, flat: false, toon: None, spot: -1.0 };
                 for c in kids.items().iter() {
                     let ct = c.get("t").as_str();
                     let ca = prop(c, "a").cloned().unwrap_or(Json::Null);
@@ -861,6 +901,7 @@ impl World {
                         mat.kind = match ct.as_str() { "meshBasicMaterial" => 1, "meshNormalMaterial" => 2, _ => 0 };
                         mat.side = pnum(&ca, "side", 0.0) as u8;
                         mat.flat = prop(&ca, "flatShading").map(|v| v.as_bool()).unwrap_or(false);
+                        mat.spot = pnum(&ca, "spotLit", -1.0) as f32;
                         mat.toon = match prop(&ca, "toon") {
                             Some(v) => Toon::from_json(v),
                             None if ct == "meshToonMaterial" => Toon::from_json(&ca).map(|t| if prop(&ca, "outline").is_none() { Toon { line: 0.0, ..t } } else { t }),
@@ -890,7 +931,7 @@ impl World {
                     };
                     let col = vec![mat.color; pos.len()];
                     let tris = if mat.side == 1 { tris.chunks(3).flat_map(|t| [t[0], t[2], t[1]]).collect() } else { tris };
-                    ctx.items.push(Item { pos, nrm, col, emissive: mat.emissive, tris, kind: mat.kind, double: mat.side == 2, flat: mat.flat, toon: mat.toon, owner: ow, order, model: None, key: 0, brush: None });
+                    ctx.items.push(Item { pos, nrm, col, emissive: mat.emissive, tris, kind: mat.kind, double: mat.side == 2, flat: mat.flat, toon: mat.toon, owner: ow, order, model: None, key: 0, brush: None, spot: mat.spot });
                 }
             }
             "primitive" => {
@@ -905,6 +946,7 @@ impl World {
                         ctx.owners.push((own_id.clone(), own_name.clone()));
                         let tint = prop(a, "color").map(|v| color(v, [1.0; 3]));
                         let toon = prop(a, "toon").and_then(Toon::from_json);
+                        let spot = pnum(a, "spotLit", -1.0) as f32;
                         let mut hs = std::collections::hash_map::DefaultHasher::new();
                         use std::hash::{Hash, Hasher};
                         src.hash(&mut hs);
@@ -913,6 +955,7 @@ impl World {
                         for v in m.iter() { v.to_bits().hash(&mut hs); }
                         if let Some(t) = tint { for v in t.iter() { v.to_bits().hash(&mut hs); } }
                         if let Some(t) = toon { t.hash(&mut hs); }
+                        spot.to_bits().hash(&mut hs);
                         // the game's turns, IK and look (rig.rs), by bone name
                         let bone = |n: &str| asset.nodes.iter().position(|x| x.name == n);
                         let v3 = |j: &Json| -> Option<V3> { let v = j.items(); if v.len() >= 3 { Some([v[0].as_num(0.0) as f32, v[1].as_num(0.0) as f32, v[2].as_num(0.0) as f32]) } else { None } };
@@ -934,7 +977,7 @@ impl World {
                         for k in ik.iter() { k.chain.hash(&mut hs); for v in k.target.iter() { v.to_bits().hash(&mut hs); } k.weight.to_bits().hash(&mut hs); k.plant.hash(&mut hs); }
                         if let Some(l) = look { for v in l.iter() { v.to_bits().hash(&mut hs); } }
                         ctx.items.push(Item { pos: Vec::new(), nrm: Vec::new(), col: Vec::new(), emissive: [0.0; 3], tris: Vec::new(), kind: 0, double: false, flat: false, toon, owner: ow, order,
-                            model: Some(Rc::new(ModelInst { asset, mix, m, tint, toon, turns, ik, look })), key: hs.finish(), brush: None });
+                            model: Some(Rc::new(ModelInst { asset, mix, m, tint, toon, turns, ik, look, spot })), key: hs.finish(), brush: None, spot: -1.0 });
                     }
                 }
             }
@@ -1085,6 +1128,11 @@ impl World {
                                 let c = [li.ground[0] + (li.color[0] - li.ground[0]) * t, li.ground[1] + (li.color[1] - li.ground[1]) * t, li.ground[2] + (li.color[2] - li.ground[2]) * t];
                                 [c[0] * li.intensity, c[1] * li.intensity, c[2] * li.intensity]
                             }
+                            LightKind::Spot => {
+                                let d = norm(sub(li.v, p));
+                                let k = dot(n, d).max(0.0) * li.spot(li.v, li.dir, p);
+                                [li.color[0] * k, li.color[1] * k, li.color[2] * k]
+                            }
                             LightKind::Point => {
                                 let d = sub(li.v, p);
                                 let dist = dot(d, d).sqrt().max(1e-4);
@@ -1208,6 +1256,82 @@ impl World {
             }
             true
         };
+        // the spot lights in view space (place, direction), for `spotLit` items
+        let spots: Vec<(V3, V3, &Light)> = lights.iter().filter(|l| matches!(l.kind, LightKind::Spot)).map(|l| {
+            let d = sub(l.v, eye);
+            ([dot(d, r), dot(d, u), dot(d, f)], [dot(l.dir, r), dot(l.dir, u), dot(l.dir, f)], l)
+        }).collect();
+        // a `spotLit` polygon (view space, its own colours in linear light, `amb` of them
+        // shown without any spot): cut into triangles small enough that the colour between
+        // their corners follows the light, each corner lit. An edge is cut by what the light
+        // does along that edge alone, so two triangles that share it cut it alike.
+        let put_lit = |pv: &[V3], pc: &[V3], amb: f32, order: i32, tris: &mut Vec<f32>, polys: &mut Vec<(i32, f32, Vec<f32>, V3)>| -> bool {
+            let lum = |p: V3| -> V3 {
+                let mut l = [amb; 3];
+                for (pos, dir, li) in spots.iter() {
+                    let k = li.spot(*pos, *dir, p);
+                    if k > 0.0 {
+                        l = [l[0] + li.color[0] * k, l[1] + li.color[1] * k, l[2] + li.color[2] * k];
+                    }
+                }
+                l
+            };
+            let lit = |p: V3, c: V3| -> V3 { let l = lum(p); [to_srgb(c[0] * l[0]), to_srgb(c[1] * l[1]), to_srgb(c[2] * l[2])] };
+            let mid = |a: V3, b: V3| -> V3 { [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5] };
+            // how long the edge is on the screen, when it is to be cut (0: left whole)
+            let cut = |a: V3, b: V3| -> f32 {
+                let (ax, ay, bx, by) = (a[0] / a[2] * focal, a[1] / a[2] * focal, b[0] / b[2] * focal, b[1] / b[2] * focal);
+                let len = ((ax - bx) * (ax - bx) + (ay - by) * (ay - by)).sqrt();
+                if len <= 12.0 {
+                    return 0.0;
+                }
+                if len > 80.0 {
+                    return len;
+                }
+                let (la, lb) = (lum(a), lum(b));
+                for &k in [0.5f32, 0.25, 0.75].iter() {
+                    let lm = lum([a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]);
+                    for i in 0..3 {
+                        if (lm[i] - (la[i] + (lb[i] - la[i]) * k)).abs() > 0.03 {
+                            return len;
+                        }
+                    }
+                }
+                0.0
+            };
+            let mut any = false;
+            let m = pv.len().min(6);
+            let mut stack: Vec<([V3; 3], [V3; 3], u8)> = Vec::new();
+            for k in 1..m.saturating_sub(1) {
+                stack.push(([pv[0], pv[k], pv[k + 1]], [pc[0], pc[k], pc[k + 1]], 0));
+            }
+            while let Some((p, c, depth)) = stack.pop() {
+                let whole = spots.is_empty() || depth >= 12 || p.iter().any(|q| q[2] < near) || {
+                    // off the screen: not cut (put drops it)
+                    let sx = |q: V3| cx + q[0] / q[2] * focal;
+                    let sy = |q: V3| cy - q[1] / q[2] * focal;
+                    p.iter().all(|q| sx(*q) < 0.0) || p.iter().all(|q| sx(*q) > w) || p.iter().all(|q| sy(*q) < 0.0) || p.iter().all(|q| sy(*q) > h)
+                };
+                let mut best = (0.0f32, 0usize);
+                if !whole {
+                    for e in 0..3 {
+                        let len = cut(p[e], p[(e + 1) % 3]);
+                        if len > best.0 {
+                            best = (len, e);
+                        }
+                    }
+                }
+                if best.0 <= 0.0 {
+                    any |= put(&p, &[lit(p[0], c[0]), lit(p[1], c[1]), lit(p[2], c[2])], order, tris, polys);
+                    continue;
+                }
+                let (i, j, k) = (best.1, (best.1 + 1) % 3, (best.1 + 2) % 3);
+                let (pm, cm) = (mid(p[i], p[j]), mid(c[i], c[j]));
+                stack.push(([p[i], pm, p[k]], [c[i], cm, c[k]], depth + 1));
+                stack.push(([pm, p[j], p[k]], [cm, c[j], c[k]], depth + 1));
+            }
+            any
+        };
         // one item's triangles: into tris (GL) or polys (the painter), and pick
         let draw = |it: &Item, tris: &mut Vec<f32>, polys: &mut Vec<(i32, f32, Vec<f32>, V3)>, pick: &mut Vec<[V3; 3]>, pick_owner: &mut Vec<u32>| -> usize {
             let mut n = 0;
@@ -1217,7 +1341,7 @@ impl World {
                 let c = it.col[0];
                 let col = [to_srgb(c[0]), to_srgb(c[1]), to_srgb(c[2])];
                 for q in brush_ribbon(&view, ws, focal, near, cx, cy) {
-                    if put(&q, &[col; 4], it.order, tris, polys) {
+                    if if it.spot >= 0.0 { put_lit(&q, &[c; 4], it.spot, it.order, tris, polys) } else { put(&q, &[col; 4], it.order, tris, polys) } {
                         n += 1;
                     }
                 }
@@ -1245,6 +1369,12 @@ impl World {
                 }
                 pick.push([a, b, c]);
                 pick_owner.push(it.owner);
+                if it.spot >= 0.0 {
+                    if put_lit(&[va, vb, vc], &[it.col[ia], it.col[ib], it.col[ic]], it.spot, it.order, tris, polys) {
+                        n += 1;
+                    }
+                    continue;
+                }
                 if let Some(tn) = toon {
                     // cel shading: the key light's n·l at each corner, the
                     // triangle cut along the bands' edges, each piece one flat colour
@@ -1328,6 +1458,7 @@ impl World {
             for li in lights.iter() {
                 for v in li.color.iter().chain(li.ground.iter()).chain(li.v.iter()) { v.to_bits().hash(&mut hs); }
                 for v in [li.intensity, li.decay, li.distance] { v.to_bits().hash(&mut hs); }
+                for v in li.dir.iter().chain(li.cone.iter()) { v.to_bits().hash(&mut hs); }
             }
             if let Some((fc, a, b)) = fog { for v in fc.iter() { v.to_bits().hash(&mut hs); } a.to_bits().hash(&mut hs); b.to_bits().hash(&mut hs); }
             hs.finish()
@@ -1387,6 +1518,7 @@ impl World {
             let (t0, p0, d0) = (tris.len(), pick.len(), drawn);
             for s in sub.iter_mut() {
                 s.order = it.order;
+                s.spot = mi.spot;
                 drawn += draw(s, tris, &mut polys, &mut pick, &mut pick_owner);
             }
             if gl && keep {
@@ -1659,7 +1791,7 @@ fn model_items(mi: &ModelInst, eye: V3, cam_f: V3, owner: u32, items: &mut Vec<I
                 if w.len() == n && n >= 2 { Some(Rc::new(w)) } else { None }
             };
             let toon = if brush.is_some() { None } else { toon };
-            items.push(Item { pos, nrm, col, emissive: p.emissive, tris: p.tris.clone(), kind, double: p.double, flat: false, toon, owner, order: 0, model: None, key: 0, brush });
+            items.push(Item { pos, nrm, col, emissive: p.emissive, tris: p.tris.clone(), kind, double: p.double, flat: false, toon, owner, order: 0, model: None, key: 0, brush, spot: -1.0 });
         }
     }
     // the bones' 2D features (eyes, …): drawn in each bone's plane, in front, layer by layer
@@ -1724,8 +1856,28 @@ fn model_items(mi: &ModelInst, eye: V3, cam_f: V3, owner: u32, items: &mut Vec<I
                 }
             }
         };
-        for f in feats.iter() {
+        // a bone's drawings in several planes (features with `facing: true`, each
+        // with its own `rot`): the one whose plane faces the camera most is drawn (a
+        // foot as drawn from the front, and as seen with the toe hanging down when
+        // the leg is lifted: a flat drawing turned edge-on would be a line)
+        let set_face: Option<usize> = {
+            let te = norm(sub(eye, gltf::transform_point(&full, [0.0; 3])));
+            let mut best: Option<(usize, f32)> = None;
+            for (i, f) in feats.iter().enumerate() {
+                if f.get("facing").is_null() { continue; }
+                if let Some(y) = set_yaw { if (f.get("yaw").as_num(0.0) as f32 - y).abs() > 0.01 { continue; } }
+                let r: Vec<f32> = f.get("rot").items().iter().map(|v| v.as_num(0.0) as f32).collect();
+                let (qx, qy, qz, qw) = if r.len() == 4 { (r[0], r[1], r[2], r[3]) } else { (0.0, 0.0, 0.0, 1.0) };
+                // the drawing's normal: +z turned by rot
+                let n = [2.0 * (qx * qz + qw * qy), 2.0 * (qy * qz - qw * qx), 1.0 - 2.0 * (qx * qx + qy * qy)];
+                let d = dot(norm(gltf::transform_dir(&full, n)), te);
+                if best.map_or(true, |b| d > b.1) { best = Some((i, d)); }
+            }
+            best.map(|b| b.0)
+        };
+        for (fi, f) in feats.iter().enumerate() {
             if let Some(y) = set_yaw { if (f.get("yaw").as_num(0.0) as f32 - y).abs() > 0.01 { continue; } }
+            if let Some(b) = set_face { if !f.get("facing").is_null() && fi != b { continue; } }
             if let Some(b) = set_bend { if !f.get("bend").is_null() && (f.get("bend").as_num(0.0) as f32 - b).abs() > 0.01 { continue; } }
             let base = match feature_art(f, f) { Some(x) => x, None => continue };
             // the anchor, the bone's up and forward, and the way to the camera
@@ -1766,6 +1918,7 @@ fn model_items(mi: &ModelInst, eye: V3, cam_f: V3, owner: u32, items: &mut Vec<I
                 [v[0] + qw * t[0] + (qy * t[2] - qz * t[1]), v[1] + qw * t[1] + (qz * t[0] - qx * t[2]), v[2] + qw * t[2] + (qx * t[1] - qy * t[0])]
             };
             let depth = cached.depth;
+            let facing = !f.get("facing").is_null();
             // with depth: each point where the turned 3D thing has it, then moved
             // along the way to the camera onto the plane through the anchor
             // (where it is on the screen stays), plus its layer's step towards
@@ -1796,7 +1949,8 @@ fn model_items(mi: &ModelInst, eye: V3, cam_f: V3, owner: u32, items: &mut Vec<I
             let place = |p: [f32; 2], zd: f32, zl: f32, wt: f32, skw: Option<&Vec<f32>>| -> V3 {
                 if depth {
                     let on_card_at = |mm: &M4, oo: V3, p: [f32; 2]| {
-                        let q = turn([p[0], p[1], zd]);
+                        // (a `facing` set's plane turns about the bone's origin: its depth stays the bone's)
+                        let q = if facing { let t = turn([p[0], p[1], 0.0]); [t[0], t[1], t[2] + zd] } else { turn([p[0], p[1], zd]) };
                         let q = [at[0] + q[0], at[1] + q[1], at[2] + q[2]];
                         let w = sub(gltf::transform_point(mm, q), oo); let (x, y) = (dot(w, cr), dot(w, cu)); [oo[0] + cr[0] * x + cu[0] * y, oo[1] + cr[1] * x + cu[1] * y, oo[2] + cr[2] * x + cu[2] * y]
                     };
@@ -1873,7 +2027,7 @@ fn model_items(mi: &ModelInst, eye: V3, cam_f: V3, owner: u32, items: &mut Vec<I
                     (fl.pts.iter().enumerate().map(|(i, p)| place(*p, zd(i), z, wt(i), fk.and_then(|v| v.get(i)))).collect(), tris.clone())
                 };
                 let col = match tint { Some(t) => [fl.col[0] * t[0], fl.col[1] * t[1], fl.col[2] * t[2]], None => fl.col };
-                items.push(Item { nrm: vec![fwd; pos.len()], col: vec![col; pos.len()], pos, emissive: [0.0; 3], tris, kind: 1, double: false, flat: true, toon: None, owner, order: 0, model: None, key: 0, brush: None });
+                items.push(Item { nrm: vec![fwd; pos.len()], col: vec![col; pos.len()], pos, emissive: [0.0; 3], tris, kind: 1, double: false, flat: true, toon: None, owner, order: 0, model: None, key: 0, brush: None, spot: -1.0 });
             }
             for (k, st) in art.strokes.iter().enumerate() {
                 layer += 1.0;
@@ -1887,7 +2041,7 @@ fn model_items(mi: &ModelInst, eye: V3, cam_f: V3, owner: u32, items: &mut Vec<I
                     place(p, zs.and_then(|v| v.get(i)).copied().unwrap_or(0.0), z, ws.and_then(|v| v.get(i)).copied().unwrap_or(1.0), skk.and_then(|v| v.get(i)))
                 }).collect();
                 if pos.len() < 2 { continue; }
-                items.push(Item { nrm: vec![fwd; pos.len()], col: vec![st.col; pos.len()], pos, emissive: [0.0; 3], tris: Vec::new(), kind: 1, double: false, flat: true, toon: None, owner, order: 0, model: None, key: 0, brush: Some(Rc::new(st.w.clone())) });
+                items.push(Item { nrm: vec![fwd; pos.len()], col: vec![st.col; pos.len()], pos, emissive: [0.0; 3], tris: Vec::new(), kind: 1, double: false, flat: true, toon: None, owner, order: 0, model: None, key: 0, brush: Some(Rc::new(st.w.clone())), spot: -1.0 });
             }
         }
     }

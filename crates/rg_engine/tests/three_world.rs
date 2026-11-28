@@ -314,3 +314,107 @@ fn a_drawing_fill_with_a_hole_leaves_the_hole_open() {
     let area: f32 = tris.iter().map(|t| { let (a, b, c) = (p[t[0]], p[t[1]], p[t[2]]); ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() * 0.5 }).sum();
     assert!((area - 12.0).abs() < 1e-3, "area {}", area);
 }
+
+#[test]
+fn a_see_through_scene_object_is_drawn_after_the_jsx_world() {
+    // a beam (rg.three, opacity under 1) and a JSX mesh: the beam's triangles come
+    // after the mesh's, so the host adds the beam's light over the mesh
+    let mut e = engine(r##"
+        rg.three("camera", { pos: [0, 0, 5], target: [0, 0, 0], fov: 50 });
+        rg.three("add", { id: "wall", shape: "box", size: [1, 1, 1], pos: [0, 0, -3], color: "#0000ff" });
+        rg.three("add", { id: "beam", shape: "cone", size: [0.5, 2], pos: [0, 0, 1], color: "#ff0000", emissive: true, opacity: 0.3 });
+        function view() {
+          return <div class="s"><scene3d>
+            <perspectiveCamera position={[0, 0, 5]} fov={50} />
+            <mesh name="ball">
+              <sphereGeometry args={[0.5, 8, 4]} />
+              <meshBasicMaterial color="#00ff00" />
+            </mesh>
+          </scene3d></div>;
+        }
+    "##);
+    e.gl3d = true;
+    e.start("t").unwrap();
+    e.frame(16.0).unwrap();
+    let tris: Vec<&[f32]> = e.scene.tris.chunks_exact(18).collect();
+    let first = tris.iter().position(|t| t[2] >= 1.5).expect("the beam's triangles");
+    assert!(tris[first..].iter().all(|t| t[2] >= 1.5), "the see-through triangles are the last ones");
+    let green = |t: &&[f32]| t[3] < 0.1 && t[4] > 0.9 && t[5] < 0.1;
+    let ball = tris.iter().position(green).expect("the ball's triangles");
+    assert!(ball < first && green(&tris[first - 1]), "the ball is drawn just before the beam");
+    let blue = tris.iter().position(|t| t[5] > 0.5 && t[3] < 0.2 && t[4] < 0.2).expect("the wall's triangles");
+    assert!(blue < ball, "the scene's solid objects stay first");
+}
+
+#[test]
+fn a_spot_light_shows_on_a_spot_lit_mesh_with_a_fine_edge() {
+    // a flat grey wall facing the camera, `spotLit` 0.2, and a red spot light on its middle
+    let scene = |spot: &str| format!(r##"
+        function view() {{
+          return <div class="s"><scene3d>
+            <perspectiveCamera position={{[0, 0, 5]}} fov={{50}} />
+            {}
+            <mesh name="wall">
+              <planeGeometry args={{[4, 4]}} />
+              <meshBasicMaterial color="#808080" spotLit={{0.2}} />
+            </mesh>
+          </scene3d></div>;
+        }}
+    "##, spot);
+    let tris_of = |script: String| {
+        let mut e = engine(&script);
+        e.gl3d = true;
+        e.start("t").unwrap();
+        e.frame(16.0).unwrap();
+        e.scene.tris.clone()
+    };
+    // no spot light: the wall's two triangles, 0.2 of its colour everywhere
+    let dark = tris_of(scene(""));
+    assert_eq!(dark.len(), 2 * 18);
+    let d = dark[3];
+    assert!(d > 0.1 && d < 0.3 && dark.chunks_exact(6).all(|c| (c[3] - d).abs() < 1e-4 && (c[4] - d).abs() < 1e-4), "{}", d);
+    // with it: the wall is cut into many triangles; red is added in the middle, nothing at the corners
+    let lit = tris_of(scene(r##"<spotLight position={[0, 0, 5]} target={[0, 0, 0]} angle={0.15} penumbra={0.5} intensity={2} decay={0} color="#ff0000" />"##));
+    assert!(lit.len() > 100 * 18, "{} triangles", lit.len() / 18);
+    let near = |x: f32, y: f32| lit.chunks_exact(6).min_by(|a, b| ((a[0] - x).powi(2) + (a[1] - y).powi(2)).partial_cmp(&((b[0] - x).powi(2) + (b[1] - y).powi(2))).unwrap()).unwrap().to_vec();
+    let mid = near(100.0, 100.0);
+    assert!(mid[3] > 0.6 && (mid[4] - d).abs() < 1e-3, "{:?}", mid);
+    let corner = near(20.0, 20.0);
+    assert!((corner[3] - d).abs() < 1e-3 && (corner[4] - d).abs() < 1e-3, "{:?}", corner);
+    // the cone's edge is fine: no triangle that the light changes over is long
+    for t in lit.chunks_exact(18) {
+        let (lo, hi) = (t[3].min(t[9]).min(t[15]), t[3].max(t[9]).max(t[15]));
+        if hi - lo > 0.2 {
+            let len = ((t[0] - t[6]).powi(2) + (t[1] - t[7]).powi(2)).sqrt().max(((t[6] - t[12]).powi(2) + (t[7] - t[13]).powi(2)).sqrt());
+            assert!(len < 40.0, "a {} px triangle goes from {} to {}", len, lo, hi);
+        }
+    }
+}
+
+#[test]
+fn a_see_through_backdrop_stays_before_the_jsx_world() {
+    let mut e = engine(r##"
+        rg.three("camera", { pos: [0, 0, 5], target: [0, 0, 0], fov: 50 });
+        rg.three("add", { id: "glow", shape: "box", size: [3, 3, 0.1], pos: [0, 0, -3], color: "#ff0000", emissive: true, opacity: 0.5, layer: -1 });
+        rg.three("add", { id: "beam", shape: "box", size: [0.5, 0.5, 0.5], pos: [0, 0, 1], color: "#0000ff", emissive: true, opacity: 0.5 });
+        function view() {
+          return <div class="s"><scene3d>
+            <perspectiveCamera position={[0, 0, 5]} fov={50} />
+            <mesh name="ball">
+              <sphereGeometry args={[0.5, 8, 4]} />
+              <meshBasicMaterial color="#00ff00" />
+            </mesh>
+          </scene3d></div>;
+        }
+    "##);
+    e.gl3d = true;
+    e.start("t").unwrap();
+    e.frame(16.0).unwrap();
+    let tris: Vec<&[f32]> = e.scene.tris.chunks_exact(18).collect();
+    let red = tris.iter().position(|t| t[3] > 0.3 && t[4] < 0.1 && t[5] < 0.1).expect("the glow");
+    let green = tris.iter().position(|t| t[4] > 0.9 && t[3] < 0.1).expect("the ball");
+    let blue = tris.iter().position(|t| t[5] > 0.3 && t[3] < 0.1 && t[4] < 0.1).expect("the beam");
+    assert!(red < green && green < blue, "glow {} ball {} beam {}", red, green, blue);
+    // the backdrop is at the far end of the see-through depths, so the world is drawn over it
+    assert!(tris[red][2] > 2.999 && tris[blue][2] < 2.999);
+}

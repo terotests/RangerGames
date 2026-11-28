@@ -11,6 +11,14 @@ Sliqtly Games screenshot tool, `?nogl`). This is the same split as M-Files'
 `<sphereGeometry args={[1, 32, 16]} />` has three.js's own vertices.
 
 The older `rg.three("add", …)` commands keep working; a game may use both.
+The two are separate scenes with a camera each (set `rg.three("camera", …)`
+to the same place as the JSX camera), and the `rg.three` scene is drawn first,
+so its solid objects stay behind the JSX world's. Its see-through objects
+(`opacity` under 1: a light beam, a flame) are drawn after the JSX world and
+add their colour to it, so a beam in front of a `<primitive>` lights it.
+A see-through object with `layer: -1` is a backdrop: its light is added at the
+far end, before the JSX world, so everything else is drawn over it (a glow, a
+nebula, rays behind the figures).
 
 A name in the world: `rg.three("add", { id, shape: "label", text, x, y, z,
 size: 14, color, opacity, align: "center" | "left" | "right", dx, dy, weight })`
@@ -67,6 +75,7 @@ function view() {
 | `perspectiveCamera` | `position`, `fov` (75), `near`, `far`, `lookAt={[x, y, z]}`, `up`, `rotation`; the first one (or `makeDefault`) is the camera. Without one: React Three Fiber's default, fov 75 at `[0, 0, 5]` |
 | `orbitControls` | drei's names: `target`, `minDistance`, `maxDistance`, `minPolarAngle`, `maxPolarAngle`, `minAzimuthAngle`, `maxAzimuthAngle`, `enableRotate`, `enableZoom`, `rotateSpeed`, `zoomSpeed`, `autoRotate`, `autoRotateSpeed`, `enabled`. One finger turns, two fingers or the wheel zoom. `rg.orbit.reset()` goes back to the camera's props, `rg.orbit.state()` gives `{target, radius, theta, phi}` |
 | `ambientLight`, `directionalLight`, `pointLight`, `hemisphereLight` | `color` / `skyColor` + `groundColor`, `intensity`, `position`, `target` (directional), `distance`, `decay` (point), or three.js's constructor `args` |
+| `spotLight` | `color`, `intensity`, `position`, `target`, `angle` (the cone's half angle, radians), `penumbra` (0…1: the share of the cone that fades out), `distance`, `decay` (0: the same at any distance), or `args` |
 | `group` | a transform for its children |
 | `mesh` | a `…Geometry` child and a `…Material` child (no geometry: a 1 × 1 × 1 box) |
 | `primitive` | `object={gltf.scene}` (or a `.clone()` of it): a glTF model with its animation |
@@ -88,6 +97,21 @@ props `color`, `emissive`, `emissiveIntensity`, `side` (`THREE.DoubleSide`),
 `hsl()`, `[r, g, b]`. Lighting is Lambert, per corner, with three.js's
 colour management (sRGB colours lit in linear light); there are no textures,
 shadows or transparency (but see Toon shading below).
+
+**`spotLit`**: a drawing has no faces to turn towards a light, so a spot light
+shows it only when asked to. `spotLit={0.5}` on a `<primitive>` (a figure of
+drawings) or on a mesh's material (a floor, confetti) makes every colour of it
+`colour × (0.5 + the spot lights there)`: half bright by itself, and each spot
+light's cone adds its colour where it falls, whichever way the faces look.
+The triangles are cut smaller where the light changes (down to about 12
+pixels), so a cone's edge is smooth over big flat fills. It costs triangles:
+a figure in a beam is drawn with a few thousand more.
+
+```tsx
+<spotLight position={[-5, 5, 2]} target={[0, 1, 0]} angle={0.17} penumbra={0.5} intensity={1.3} decay={0} color="#ff4fa8" />
+<primitive object={model} spotLit={0.5} />
+<mesh><planeGeometry args={[4, 4]} /><meshBasicMaterial color="#8f86c8" spotLit={0.2} /></mesh>
+```
 
 ## Level of detail
 
@@ -124,6 +148,8 @@ rg.three("add", { id: "rock", shape: "mesh", src: "rocks/eros.rgm", smooth: true
 The file (little endian): `RGM1`, u32 the count of meshes; each mesh: u32 corners,
 u32 triangles, the corners x, y, z (f32), the triangles' corners (u16 when the mesh
 has at most 65 536 corners, else u32), a colour r, g, b (u8) a triangle.
+
+Planets are drawn before the shapes, without depth of their own; on a GL host each ball's front is also written into the depth buffer (invisible faces in the scene's triangles), so a shape behind a planet is hidden and one in front of it is not (a ring or an orbit line through a planet).
 
 Planets (`rg.three("planet", …)`) are cast a ray a pixel, so they have no
 triangles to drop. Their level instead follows their size smoothly: 0 at

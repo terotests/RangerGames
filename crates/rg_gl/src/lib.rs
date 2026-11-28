@@ -12,6 +12,7 @@
 
 pub mod atlas;
 pub mod gl;
+pub mod meshes;
 pub mod shaders;
 pub mod tess;
 
@@ -231,6 +232,10 @@ pub struct Renderer {
     panel_prog: u32,
     panel_vao: u32,
     panel_vbo: u32,
+    /// meshes through a game's mesh() hook: the host sets them (rg_engine
+    /// scene3d.rs `mtris`, `mbatches`, `menv`) before `render` or `render_eye`;
+    /// drawn with the scene's triangles, before them
+    pub meshes: meshes::Meshes,
 }
 
 impl Default for Renderer {
@@ -328,6 +333,7 @@ impl Renderer {
             panel_prog: 0,
             panel_vao: 0,
             panel_vbo: 0,
+            meshes: meshes::Meshes::default(),
         }
     }
 
@@ -1052,6 +1058,7 @@ impl Renderer {
         let steps = std::mem::take(&mut self.steps);
         let mut bound = 0u32;
         let mut depth_used = false;
+        let mut meshes_drawn = false;
         for st in steps.iter() {
             match st {
                 Step::Draw { tex, first, count, clip } => {
@@ -1118,6 +1125,11 @@ impl Renderer {
                     gl::enable(gl::DEPTH_TEST);
                     gl::depth_func(gl::LEQUAL);
                     gl::depth_mask(true);
+                    if !meshes_drawn {
+                        // (one scene's: the first 3D layer)
+                        meshes_drawn = true;
+                        self.calls += self.meshes.draw(xf);
+                    }
                     if *phong {
                         gl::use_program(self.phong);
                         gl::uniform4f(self.phong_xf, xf[0], xf[1], xf[2], xf[3]);
@@ -1267,7 +1279,7 @@ impl Renderer {
     /// own draw stream, `tris` its triangles in it) the stream is painted
     /// into `rect` through its view instead, then the panel and `over`.
     #[allow(clippy::too_many_arguments)]
-    pub fn render_eye(&mut self, fbo: u32, rect: [i32; 4], units: (f32, f32), tris: &[f32], panel: Option<[[f32; 4]; 4]>, over: &[f32], background: [f32; 4], stream: Option<EyeStream>) {
+    pub fn render_eye(&mut self, fbo: u32, rect: [i32; 4], units: (f32, f32), tris: &[f32], panel: Option<&[[f32; 6]]>, over: &[f32], background: [f32; 4], stream: Option<EyeStream>) {
         if !self.init() {
             return;
         }
@@ -1338,19 +1350,18 @@ impl Renderer {
             r.calls += 1;
         };
         if !painted {
+            gl::enable(gl::DEPTH_TEST);
+            gl::depth_func(gl::LEQUAL);
+            gl::depth_mask(true);
+            self.calls += self.meshes.draw(xf);
             tris_pass(self, tris, true);
         }
         if let (Some(c), Some((tex, _, _, _, _))) = (panel, self.panel) {
             if self.panel_prog != 0 {
                 gl::disable(gl::DEPTH_TEST);
                 gl::depth_mask(false);
-                // two triangles, texture v = 1 at the top (a framebuffer's rows go up)
-                let uv = [[0.0f32, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
-                let mut q: Vec<f32> = Vec::with_capacity(36);
-                for &k in [0usize, 1, 2, 0, 2, 3].iter() {
-                    q.extend_from_slice(&c[k]);
-                    q.extend_from_slice(&uv[k]);
-                }
+                // triangles of (x, y, z, w, u, v), v 1 at the top (a framebuffer's rows go up)
+                let q: Vec<f32> = c.iter().flat_map(|v| v.iter().copied()).collect();
                 gl::use_program(self.panel_prog);
                 gl::active_texture(gl::TEXTURE0);
                 gl::bind_texture(gl::TEXTURE_2D, tex);
@@ -1358,7 +1369,7 @@ impl Renderer {
                 gl::bind_buffer(gl::ARRAY_BUFFER, self.panel_vbo);
                 let qb = unsafe { std::slice::from_raw_parts(q.as_ptr() as *const u8, q.len() * 4) };
                 gl::buffer_data(gl::ARRAY_BUFFER, qb, gl::STREAM_DRAW);
-                gl::draw_arrays(gl::TRIANGLES, 0, 6);
+                gl::draw_arrays(gl::TRIANGLES, 0, c.len() as i32);
                 self.calls += 1;
             }
         }
