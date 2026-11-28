@@ -70,7 +70,7 @@
     this.ok = true;
   }
 
-  var SPHERE_U = ["tex", "ltex", "eye", "rgt", "upv", "fwd", "sun", "airc", "box", "view", "focal", "night", "lit", "win", "useWin", "air", "lgain", "useL", "relief", "htex", "gtex", "useH", "hlo", "hhi", "hamp", "nearM", "hrel", "hfreq", "crat", "mapAz", "mapK", "useHole", "hole", "dtex", "useD", "rctex", "ratex", "useR", "rIn", "rOut", "flowA", "flowPh", "vinfo", "vtx", "vamp", "hot", "hotk", "star", "spots", "eyeL", "eyeK", "dust", "glint", "seaG", "rg_time"];
+  var SPHERE_U = ["tex", "ltex", "eye", "rgt", "upv", "fwd", "sun", "airc", "box", "view", "focal", "night", "lit", "win", "useWin", "air", "lgain", "useL", "relief", "htex", "gtex", "useH", "hlo", "hhi", "hamp", "nearM", "hrel", "hfreq", "crat", "mapAz", "mapK", "useHole", "hole", "dtex", "useD", "rctex", "ratex", "useR", "rIn", "rOut", "flowA", "flowPh", "vinfo", "vtx", "vamp", "hot", "hotk", "star", "spots", "eyeL", "eyeK", "dust", "glint", "seaG", "scat", "smie", "rego", "lod", "rg_time", "useCut", "cut"];
   // a globe stage's program ({ prog, u: its uniforms' locations }), or null (why(log) told)
   Spheres.prototype.link = function (fsrc, why) {
     var gl = this.gl, prog = gl.createProgram(), ok = true;
@@ -147,7 +147,7 @@
 
   // rs: the rings' pictures [colour, opacity, their names] (44 numbers), when loaded
   // key, unis, time: a game's surface shader (draw.rs spheres_shader), its uniforms and the planet's time
-  Spheres.prototype.draw = function (ctx, img, src, x, y, w, h, p, px, limg, lsrc, hs, rs, key, unis, time) {
+  Spheres.prototype.draw = function (ctx, img, src, x, y, w, h, p, px, limg, lsrc, hs, rs, key, unis, time, lod) {
     var gl = this.gl, c = this.canvas, gr = this.group;
     var pg = (key && this.game(key)) || this.base;
     this.prog = pg.prog;
@@ -240,6 +240,10 @@
     var ho = w40 && !w4 && p[35] > 0.5 && (p[20] !== 0 || p[21] !== 0 || p[22] !== 1 || p[23] !== 1);
     gl.uniform1f(u.useHole, ho ? 1 : 0);
     gl.uniform4f(u.hole, ho ? p[20] : 0, ho ? p[21] : 0, ho ? p[22] : 0, ho ? p[23] : 0);
+    // a window under a later one (132 numbers): the later one's window, left out here
+    var wc = w4 && w40 && p.length >= 132;
+    gl.uniform1f(u.useCut, wc ? 1 : 0);
+    gl.uniform4f(u.cut, wc ? p[128] : 0, wc ? p[129] : 0, wc ? p[130] : 0, wc ? p[131] : 0);
     gl.uniform3f(u.eye, p[0], p[1], p[2]);
     // the eye's remainder and the light that changes with the eye (124 numbers), |eye|² - 1 here in 64 bits
     var w124 = p.length >= 124;
@@ -248,6 +252,13 @@
     gl.uniform1f(u.dust, w124 ? p[120] : 0);
     gl.uniform1f(u.glint, w124 ? p[121] : 0);
     gl.uniform1f(u.seaG, w124 ? p[122] : 0);
+    // the air lit after O'Neil (shaders/lib/scatter.glsl): the sun's strength (0: the glow) and the dust
+    gl.uniform1f(u.scat, w124 ? p[119] : 0);
+    gl.uniform1f(u.smie, w124 ? p[123] : 1);
+    // close by, the regolith's small pits (128 numbers)
+    gl.uniform1f(u.rego, p.length >= 128 ? p[124] : 0);
+    // the level of detail (draw.rs spheres_lod: header slot 12 = level + 1; 0: in full)
+    gl.uniform1f(u.lod, Math.max(0, (lod || 0) - 1));
     gl.uniform3f(u.rgt, p[3], p[4], p[5]);
     gl.uniform3f(u.upv, p[6], p[7], p[8]);
     gl.uniform3f(u.fwd, p[9], p[10], p[11]);
@@ -558,7 +569,7 @@
             var di = hs && hn.length > 2 ? this.images.get(hn[2]) : null;
             if (di) hs.push(di, hn[2]);
           }
-          var sp = nums.subarray(e, e + (nx >= 124 ? 124 : nx >= 116 ? 116 : nx >= 80 ? 80 : nx >= 72 ? 72 : nx >= 48 ? 48 : nx >= 44 ? 44 : nx >= 40 ? 40 : nx >= 32 ? 32 : nx >= 24 ? 24 : 20));
+          var sp = nums.subarray(e, e + (nx >= 128 ? 128 : nx >= 124 ? 124 : nx >= 116 ? 116 : nx >= 80 ? 80 : nx >= 72 ? 72 : nx >= 48 ? 48 : nx >= 44 ? 44 : nx >= 40 ? 40 : nx >= 32 ? 32 : nx >= 24 ? 24 : 20));
           // the rings' pictures "colour|opacity" (string 4, slot 21), once both are loaded
           var rs = null;
           if (nx >= 44 && nums[e + 42] > 0.5 && ls >= 0) {
@@ -581,7 +592,7 @@
             spheres.groupLeft = gn;
           }
           // a game's surface shader: slots 9, 10 its key's and uniforms' strings + 1, 11 the planet's time
-          spheres.draw(ctx, simg, strings[s0], x, y, w, h, sp, scale, limg, s1 >= 0 ? strings[s1] : "", hs, rs, tl >= 1 ? strings[tl - 1] : "", tr >= 1 ? strings[tr - 1] : "", br);
+          spheres.draw(ctx, simg, strings[s0], x, y, w, h, sp, scale, limg, s1 >= 0 ? strings[s1] : "", hs, rs, tl >= 1 ? strings[tl - 1] : "", tr >= 1 ? strings[tr - 1] : "", br, bl);
         }
         // the group's last window drawn (or skipped): the picture into the canvas
         if (spheres && spheres.group && --spheres.groupLeft <= 0) spheres.end(ctx);

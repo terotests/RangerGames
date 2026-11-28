@@ -27,6 +27,8 @@ What differs between hosts is passed as a define, not written twice:
   - `lib/heat.glsl`: `heat(t)`, black-body colour for anything hot
   - `lib/light.glsl`: `fresnel`, `toksvigPower`, `aaStep`
   - `lib/sprite.glsl`: `softSprite`, `spriteColor`
+  - `lib/scatter.glsl`: air lit by the sun after O'Neil (GPU Gems 2 ch. 16): `scatterSpan`,
+    `scatterRay`, `scatterTone` (the globe's `scatter` option)
 - `lib/water.glsl`: the scene's water per pixel (`water_seen`, `water_surface`,
   `water_caustic`, `water_down`, `water_inscatter`, `water_backdrop`, `water_sun`);
   needs the `rg_` uniforms of `mesh/mesh.fs`

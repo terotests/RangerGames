@@ -4,6 +4,9 @@ uniform sampler2D tex, ltex, htex, gtex, dtex; uniform vec3 eye, rgt, upv, fwd, 
 uniform float focal, night, lit, useWin, air, lgain, useL, relief;
 // real heights (draw.rs `sphere`, 40 numbers): low, high, the bumps' amplitude, near, shading tilt, the bumps' lattice
 uniform float useH, hlo, hhi, hamp, nearM, hrel, hfreq, crat, mapAz, mapK, useHole, lite, useD; uniform vec4 hole;
+// a detail window close by: the window of one drawn after it (draw.rs `sphere` 128-131), left out here where that
+// one covers the ground opaquely (inside it and round the point under the eye, as the ball's hole)
+uniform float useCut; uniform vec4 cut;
 // RG_DEPTH (the web's windows with their own heights, drawn together): the ray's length as the depth, so the
 // nearest ground of all the windows shows (a phone's mesh has its own depth: there it is left out)
 #ifdef RG_DEPTH
@@ -17,6 +20,22 @@ uniform float meshM;
 // the eye's remainder (draw.rs `sphere` 116-118: the eye minus its 32-bit 0-2), |eye|² - 1 (the host, in 64 bits), and the
 // light that changes with the eye (120 dust, 121 grains' glints, 122 the sea's glint)
 uniform vec3 eyeL; uniform float eyeK, dust, glint, seaG;
+// close by, the regolith's small pits (draw.rs `sphere` 124, globe.rs `regolith`), 0..2
+uniform float rego;
+// for measuring on a device (android debug.rg.gloff, a bit mask): parts of the ground close by left out, to find
+// what costs: 1 the sun's ray (shadows), 2 the made-up rocks, 4 the regolith, 8 the mesh's slant steps,
+// 16 the heights' slopes (four reads), 32 the picture's own slopes, 64 the grains' glints; 0 (the web) everything
+uniform float dbgOff;
+bool off(int b) { return (int(dbgOff) & b) != 0; }
+// the level of detail (draw.rs `spheres_lod`, lod.rs `globe_level`): 0 in full (the ball 96 units round and more),
+// 1 more each halving of its size, up to 4. The costly parts fade out over a range of it (never popping out):
+// the O'Neil air to the glow from 2 to 3, the sea's sharp glint and the hot cap's fine veins from 2 to 3, the picture's
+// relief from 2.5 to 3.5. Small on the screen they were a few pixels, cost as much a pixel and flickered (finer than one)
+uniform float lod;
+float lodW(float a, float b) { return 1.0 - smoothstep(a, b, lod); }
+// the air lit by the sun after O'Neil (lib/scatter.glsl; draw.rs `sphere` 119 and 123): scat the sunlight's
+// strength (0: the older glow, airGlow), smie the dust and haze (Mie) against the Earth's
+uniform float scat, smie;
 // rings in the equator plane (draw.rs `sphere`, 44 numbers): pictures of their colour and opacity across, edges in radii
 uniform sampler2D rctex, ratex; uniform float useR, rIn, rOut;
 // a gas giant's cloud bands drifting (48 numbers): flowA how far the fastest band goes in a cycle (picture
@@ -245,9 +264,11 @@ bool march(vec3 d, float pix, out float t) {
 // how much sun reaches the ground point x (radii from the centre): a ray towards the sun against the ground's shape,
 // soft at the edges
 float sunRay(vec3 x, float sz) {
-  float k = 1.0, t = max(sz * 4.0, 2e-6);
-  for (int i = 0; i < 24; i++) { if (lite > 0.5 && i >= 10) break; vec3 y = x + sun * t; float r = length(y); if (r > 1.0 + hhi + 2.0 * hamp + 0.05 * crat / hfreq) break;
-    float h = r - ground(y / r, octs(t * 0.1)); k = min(k, 10.0 * h / t); if (k < 0.0) return 0.0; t *= 1.35; }
+// (lite, a phone's GPU: 7 longer steps reach as far as 10 of 1.35, 1.35^10 ≈ 1.54^7; on the test tablet the sun's ray
+// alone held the Apollo pad under 30 fps)
+  float k = 1.0, t = max(sz * 4.0, 2e-6), gr = lite > 0.5 ? 1.54 : 1.35;
+  for (int i = 0; i < 24; i++) { if (lite > 0.5 && i >= 7) break; vec3 y = x + sun * t; float r = length(y); if (r > 1.0 + hhi + 2.0 * hamp + 0.05 * crat / hfreq) break;
+    float h = r - ground(y / r, octs(t * 0.1)); k = min(k, 10.0 * h / t); if (k < 0.0) return 0.0; t *= gr; }
   return clamp(k, 0.0, 1.0);
 }
 // the rings' opacity at rr radii from the middle (for shadows: the coarse picture)
@@ -295,6 +316,39 @@ float grains(vec3 y, vec3 n, vec3 hw, float fpt) { float Lf = log2(max(fpt, 1e-1
     vec3 nf = normalize(n + 1.2 * rn); if (dot(nf, n) < 0.0) nf = reflect(nf, n); vec3 q = r - fl - j; q -= n * dot(q, n); float dd = length(q) * cs / fpt;
     sp += (k == 0 ? 1.0 - fr : fr) * (1.0 - smoothstep(0.25, 0.9, dd)) * pow(max(dot(nf, hw), 0.0), 150.0); }
   return sp; }
+// the regolith (draw.rs `sphere` 124): close by, small made-up pits with a low rim, as the lunar ground is
+// pitted at every size, in two sizes round a few pixels across (the next size faded in as the eye comes
+// nearer, so they grow finer without popping). As the grains, the cells are counted from the eye's 32 bits split
+// at 1/1024 radii plus y (the point from the eye): fixed to the place to 1e-10 radii, the same from both eyes.
+// Each cell (a cube) may hold one ball-shaped pit; where the ground cuts the ball it leaves a round bowl. Gives
+// the slope (tangent, to tilt the normal) and in al a small change of brightness (fresh pits' rims lighter)
+vec3 regolith(vec3 y, vec3 n, float fpt, out float al) { al = 1.0; float Lf = log2(max(fpt, 1e-12)) + 3.0;
+  float L0 = clamp(floor(Lf), -30.0, -15.0); float fr = clamp(Lf - L0, 0.0, 1.0); if (Lf > -14.0) return vec3(0.0);
+  vec3 ch = floor(eye * 1024.0) / 1024.0, cl = eye - ch; vec3 g = vec3(0.0);
+  for (int k = 0; k < 3; k++) { float l = L0 + float(k); if (l > -15.0) break;
+    float w = k == 0 ? 1.0 - fr : k == 2 ? fr : 1.0; float cs = exp2(l); vec3 r = (cl + y) / cs, fl = floor(r);
+    uvec3 a = uvec3(ivec3(ch * 1024.0)) * uint(1 << int(-l - 10.0)) + uvec3(ivec3(fl));
+    uint h = hsh(ivec3(a) + ivec3(0, 0, int(l) * 4801)), h2 = hsh(ivec3(a.zxy) + ivec3(7, 53, int(l) * 13));
+// the finest size: the ground itself rough between the pits (value noise on the same exact lattice, its slope)
+    if (k == 0) { vec3 f = r - fl, sm = f * f * (3.0 - 2.0 * f), ds = 6.0 * f * (1.0 - f); ivec3 ia = ivec3(a) + ivec3(0, 0, int(l) * 977);
+      float v[8]; for (int c = 0; c < 8; c++) v[c] = float(hsh(ia + ivec3(c & 1, (c >> 1) & 1, (c >> 2) & 1)) >> 8u) / 16777215.0;
+      float x00 = mix(v[0], v[1], sm.x), x10 = mix(v[2], v[3], sm.x), x01 = mix(v[4], v[5], sm.x), x11 = mix(v[6], v[7], sm.x);
+      float y0 = mix(x00, x10, sm.y), y1 = mix(x01, x11, sm.y);
+      vec3 gn = vec3(mix(mix(v[1] - v[0], v[3] - v[2], sm.y), mix(v[5] - v[4], v[7] - v[6], sm.y), sm.z) * ds.x,
+                     mix(x10 - x00, x11 - x01, sm.z) * ds.y, (y1 - y0) * ds.z);
+      g += 0.16 * gn; al *= 0.96 + 0.08 * mix(y0, y1, sm.z); }
+    if (float(h2 & 1023u) / 1023.0 > 0.5) continue;
+    vec3 j = vec3(0.2) + 0.6 * vec3(float(h & 1023u), float((h >> 10u) & 1023u), float((h >> 20u) & 1023u)) / 1023.0;
+    vec3 q = r - fl - j; float dn = dot(q, n); vec3 qt = q - n * dn;
+    float R = 0.2 + 0.28 * float((h2 >> 10u) & 1023u) / 1023.0; float re2 = R * R - dn * dn; if (re2 <= 0.004) continue;
+    float re = sqrt(re2), dd = length(qt), x = dd / re;
+// depth against width: most old and soft, some fresh (to about a sixth)
+    float dep = 0.03 + 0.22 * pow(float((h2 >> 20u) & 1023u) / 1023.0, 2.5);
+// the bowl (-dep re (1 - x²)) and the rim (a soft ring just outside): dh/dd
+    float dh = x < 1.0 ? 2.0 * dep * x : 0.0; float xr = (x - 1.05) / 0.3; dh += -0.25 * dep * 2.0 * xr / 0.3 * exp(-xr * xr);
+    if (dd > 1e-5) g += w * dh * qt / dd;
+    if (x > 0.85 && x < 1.4) al += w * 0.06 * dep / 0.33 * (1.0 - abs(x - 1.1) / 0.3); }
+  return g - n * dot(g, n); }
 // a game's own look on top (rg.shader kind "surface", the draw stream's header slots 9-11): the hook gets
 // the point and what the engine has drawn there, and gives the colour; the engine's own (surface.glsl) keeps it.
 // Left out of a phone's mesh vertex shader (GlSphere.meshVs defines RG_MESH_VS): it may use fwidth.
@@ -304,8 +358,43 @@ struct Surface { vec3 p; vec3 n; vec2 uv; vec3 col; vec3 sun; vec3 view; float t
 #include "lib/noise.glsl"
 #include "lib/heat.glsl"
 #include "lib/light.glsl"
+#include "lib/scatter.glsl"
 #include "<hook>"
 #endif
+// the air seen past the ball (premultiplied colour): O'Neil's scattering (scat > 0), else the glow
+vec4 airSky(vec3 d, vec3 q, float q2, float b) {
+  float R = 1.0 + air;
+  if (air <= 0.0 || useWin > 0.5 || q2 >= R * R) return vec4(0.0);
+#ifndef RG_MESH_VS
+  float ws = scat > 0.0 ? lodW(2.0, 3.0) : 0.0; vec4 sc = vec4(0.0);
+  if (ws > 0.0) { vec3 e = eye + eyeL; float t0, t1; bool gr; vec3 ex;
+    if (scatterSpan(e, d, air, t0, t1, gr)) { vec3 c = scatterTone(scatterRay(e, d, sun, air, airc, smie, 0.76, scat, t0, t1, false, ex));
+      sc = vec4(c, max(c.r, max(c.g, c.b))); }
+    if (ws >= 1.0) return sc; }
+#else
+  float ws = 0.0; vec4 sc = vec4(0.0);
+#endif
+  vec4 g = vec4(0.0);
+  if (-b >= 0.0) { g = airGlow(d, q, max(sqrt(q2) - 1.0, 0.0) / air, 2.0 * sqrt(R * R - q2), false); g = vec4(min(g.rgb, vec3(1.0)) * g.a, g.a); }
+  return mix(g, sc, ws); }
+// the air in front of the ground at p, th along the ray: O'Neil's (the ground's colour dimmed by the air, the
+// light scattered on the way added), else the glow, thicker towards the rim
+vec3 airGround(vec3 c, vec3 d, vec3 p, float th, float b, float q2) {
+  if (air <= 0.0 || useWin > 0.5) return c;
+  float R = 1.0 + air; float t0 = max(-b - sqrt(max(R * R - q2, 0.0)), 0.0);
+#ifndef RG_MESH_VS
+  float ws = scat > 0.0 ? lodW(2.0, 3.0) : 0.0; vec3 sc = c;
+  if (ws > 0.0) { if (th <= t0) return c; vec3 ex;
+// (the veil and the dimming at 0.6: in full they washed out a lit disc's land and sea, and greyed the ground
+// seen at a slant)
+    vec3 l = scatterTone(0.6 * scatterRay(eye + eyeL, d, sun, air, airc, smie, 0.76, scat, t0, th, true, ex));
+    sc = 1.0 - (1.0 - c * pow(ex, vec3(0.6))) * (1.0 - l);
+    if (ws >= 1.0) return sc; }
+#else
+  float ws = 0.0; vec3 sc = c;
+#endif
+  vec4 g = airGlow(d, p, 0.0, max(th - t0, 0.0), true);
+  return mix(mix(c, g.rgb, g.a * 0.85), sc, ws); }
 void main() {
   vec2 px = box.xy + uv * box.zw;
   bool mesh = meshM > 0.5 && meshM < 1.5;
@@ -329,17 +418,19 @@ void main() {
   if (terr && useHole > 0.5 && meshM < 1.5) { vec3 pw = mesh ? normalize(wpos) : normalize(disc >= 0.0 ? eye + d * (-b - sqrt(disc)) : q); vec2 w0 = lonlat(pw);
     float mg = mesh ? 0.0 : 3.0 * (0.004 + 0.5 * max(hhi - hlo, 0.0)); float uw = w0.x; if (uw < hole.x) uw += 1.0; else if (uw > hole.z) uw -= 1.0;
     if (uw > hole.x + mg && uw < hole.z - mg && w0.y > hole.y + mg && w0.y < hole.w - mg && dot(pw, normalize(eye)) > 0.995004) discard; }
+// a window under a later one: its part left out the same way (a hair inside its edge, so no pixel falls between)
+  if (terr && useCut > 0.5 && useWin > 0.5 && meshM < 1.5) { vec3 pw = mesh ? normalize(wpos) : normalize(disc >= 0.0 ? eye + d * (-b - sqrt(disc)) : q); vec2 w0 = lonlat(pw);
+    float mg = mesh ? 0.002 * (cut.z - cut.x) : 3.0 * (0.004 + 0.5 * max(hhi - hlo, 0.0)); float uw = w0.x; if (uw < cut.x) uw += 1.0; else if (uw > cut.z) uw -= 1.0;
+    if (uw > cut.x + mg && uw < cut.z - mg && w0.y > cut.y + mg && w0.y < cut.w - mg && dot(pw, normalize(eye)) > 0.9952) discard; }
   if (mesh) th = length(wpos - eye);
 // the mesh's corners slide over the ground as the eye moves and its flat triangles miss the true ground a little:
 // seen at a slant the picture slid to and fro on rough ground ("flowed"); two steps along the ray to the true ground
 // (only at a slant, where it shows, and one step with the three largest octaves: two full ones cost 4-5 ms on a tablet)
-  if (mesh && terr) { vec3 x = eye + d * th; float r = length(x); float ci0 = -dot(d, x / r);
+  if (mesh && terr && !off(8)) { vec3 x = eye + d * th; float r = length(x); float ci0 = -dot(d, x / r);
     if (ci0 < 0.4) th += clamp((r - groundF(x / r, min(octsAF(th * pix), 3.0))) / max(ci0, 0.05), -0.05 * th, 0.05 * th) * (1.0 - smoothstep(0.25, 0.4, ci0)); }
   bool hit = meshM > 1.5 ? false : mesh ? true : terr ? march(d, pix, th) : soft ? (cover > 0.0 && -b > 0.0) : (disc >= 0.0 && -b >= sqrt(max(disc, 0.0)));
   if (!hit) {
-    float R = 1.0 + air; vec4 ga = vec4(0.0);
-    if (!(air <= 0.0 || useWin > 0.5 || q2 >= R * R || -b < 0.0)) { float hq = sqrt(q2);
-      vec4 g = airGlow(d, q, max(hq - 1.0, 0.0) / air, 2.0 * sqrt(R * R - q2), false); ga = vec4(min(g.rgb, vec3(1.0)) * g.a, g.a); }
+    vec4 ga = airSky(d, q, q2, b);
 // past the ball: the rings (in front of the air, a thin shell)
     ga = rg + ga * (1.0 - rg.a);
     if (ga.a < 0.003) discard;
@@ -348,6 +439,9 @@ void main() {
   if (!terr) th = -b - sqrt(max(disc, 0.0));
   vec3 p = normalize(eye + (eyeL + d * th));
   vec2 uvw = lonlat(p); float u = uvw.x, v = uvw.y;
+// (a ray cast here: now that it has its true point, the later window's part is left out before the shading)
+  if (terr && useCut > 0.5 && useWin > 0.5 && !mesh) { float uc = u; if (uc < cut.x) uc += 1.0; else if (uc > cut.z) uc -= 1.0;
+    float mc = 0.002 * (cut.z - cut.x); if (uc > cut.x + mc && uc < cut.z - mc && v > cut.y + mc && v < cut.w - mc && dot(p, normalize(eye)) > 0.9952) discard; }
 // the seam at longitude 180: take the derivatives of the u that does not jump there
   float u2 = fract(u + 0.5) - 0.5; vec2 du = vec2(dFdx(u), dFdy(u)); vec2 du2 = vec2(dFdx(u2), dFdy(u2));
   if (dot(du2, du2) < dot(du, du)) du = du2;
@@ -390,8 +484,9 @@ void main() {
     float lod = max(0.0, log2(max(eps, fpt * 0.7) / ta)); float nb = 0.0;
 // close by also the finer bumps, down to about three pixels across
     if (terr && lite < 0.5) nb = octsF(max(fp * 3.0, fpt * 1.5));
-    float gx = (shadeH(normalize(p + east * eps), lod) - shadeH(normalize(p - east * eps), lod)) / (2.0 * eps);
-    float gy = (shadeH(normalize(p + north * eps), lod) - shadeH(normalize(p - north * eps), lod)) / (2.0 * eps);
+    float gx = 0.0, gy = 0.0;
+    if (!off(16)) { gx = (shadeH(normalize(p + east * eps), lod) - shadeH(normalize(p - east * eps), lod)) / (2.0 * eps);
+      gy = (shadeH(normalize(p + north * eps), lod) - shadeH(normalize(p - north * eps), lod)) / (2.0 * eps); }
     vec3 tl = hrel * (gx * east + gy * north);
 // the bumps at the pixel's own size, at their true slope
     if (nb > 0.0) { float eb = max(fp, 1e-7); float b0 = bumpsF(p, nb);
@@ -401,14 +496,17 @@ void main() {
 // finer than the detail pictures' pixels (2 pi / 16384 radians): made-up rocks and crags, seeded by the place
 // itself (value noise of the point, three sizes, the finest ridged), the same wherever the eye comes from and
 // without seams; each size fades in once it is a few screen pixels long (and out towards the horizon)
-    if (terr && wr > 0.0) { vec3 g = vec3(0.0); float lw = 7.67e-4; mat3 rk = mat3(0.36, 0.48, -0.8, -0.8, 0.6, 0.0, 0.48, 0.64, 0.6);
+    if (terr && wr > 0.0 && !off(2)) { vec3 g = vec3(0.0); float lw = 7.67e-4; mat3 rk = mat3(0.36, 0.48, -0.8, -0.8, 0.6, 0.0, 0.48, 0.64, 0.6);
       for (int k = 0; k < 3; k++) { float w = smoothstep(1.0, 2.0, log2(lw / max(fpt, 1e-9)));
         if (w > 0.0) { vec4 q = vnd(rk * (p / lw) + vec3(17.3 * float(k), 5.1, 0.0)); vec3 dq = 2.0 * (q.yzw * rk);
           if (k == 2) { float m = 2.0 * q.x - 1.0; dq *= -m * inversesqrt(m * m + 0.03); }
           g += w * (0.025 + 0.015 * float(k)) * dq; }
         lw /= 3.0; rk = rk * mat3(0.36, 0.48, -0.8, -0.8, 0.6, 0.0, 0.48, 0.64, 0.6); }
       tl += g - p * dot(g, p); }
-    if (terr && mapK > 0.0) { float l0 = lumAt(p, fpt, 0.0, 1.0), lb = lumAt(p, fpt, 3.0, 1.0); float sl = clamp((l0 - lb) / mapK, -1.5, 1.5);
+// the regolith's small pits close by (up to about 2e-4 radii, 350 m on the Moon)
+    if (terr && rego > 0.0 && wr > 0.0 && th < 2e-4 && !off(4)) { float al; vec3 rgt2 = regolith(eyeL + d * th, p, fpt, al);
+      float fo = 1.0 - smoothstep(1e-4, 2e-4, th); tl += rego * fo * rgt2; c *= mix(1.0, al, fo); }
+    if (terr && mapK > 0.0 && !off(32)) { float l0 = lumAt(p, fpt, 0.0, 1.0), lb = lumAt(p, fpt, 3.0, 1.0); float sl = clamp((l0 - lb) / mapK, -1.5, 1.5);
       float ee = useWin > 0.5 ? smoothstep(0.0, 0.06, min(min(u, 1.0 - u), min(v, 1.0 - v))) : 1.0; sl *= ee;
       tl += sl * (cos(mapAz) * east + sin(mapAz) * north); c *= mix(1.0, clamp(lb / max(l0, 0.02), 0.5, 2.0), wr * ee); }
 // the phone's lite ground: the bumps and craters as fine as on a computer (down to about three pixels
@@ -418,19 +516,19 @@ void main() {
       vec3 st = sun - p * dot(sun, p); float sl = length(st);
       if (sl > 1e-4) { st /= sl; float e = max(fp, 1e-8); tl += (bumpsF(normalize(p + st * e), nl) - bumpsF(p, nl)) / e * st; } }
     n = normalize(p - tl * wr);
-  } else if (relief != 0.0 && useH < 0.5) {
+  } else if (relief != 0.0 && useH < 0.5 && lod < 3.5) {
 // relief: the picture's brightness as height tilts the normal for the sun
     vec2 ts = 1.0 / vec2(textureSize(tex, 0)); float clat = max(0.05, sqrt(1.0 - p.z * p.z));
     float hx = (lum(vec2(u + ts.x, v)) - lum(vec2(u - ts.x, v))) / (2.0 * ts.x * 6.2831853 * clat);
     float hy = (lum(vec2(u, v - ts.y)) - lum(vec2(u, v + ts.y))) / (2.0 * ts.y * 3.1415927);
-    n = normalize(p - relief * (hx * east + hy * north));
+    n = normalize(p - relief * lodW(2.5, 3.5) * (hx * east + hy * north));
   }
   float s = dot(p, sun); float kl = 0.0;
   if (lit > 0.5 && useH > 0.5) {
 // real heights: the slope against the ground's own (flat) light, and close by the shadows of the hills
     float sn = dot(n, sun); float k = smoothstep(-0.04, terr ? 0.22 : 0.3, s) * clamp(sn / max(s, 0.06), 0.0, 1.6);
 // (the mesh's point lies on its flat triangles: the sun's ray starts from the true ground there)
-    if (terr && k > 0.0 && sn > 0.0) k *= sunRay(mesh ? p * (ground(p, octs(th * pix * 0.5)) + fp * 0.5) : eye + (eyeL + d * th), fp);
+    if (terr && k > 0.0 && sn > 0.0 && !off(1)) k *= sunRay(mesh ? p * (ground(p, octs(th * pix * 0.5)) + fp * 0.5) : eye + (eyeL + d * th), fp);
     kl = k;
 // close by on the day side the shadows are not black: the sunlit ground round them lights them a little
 // (about a fifth), and the slopes still show in it (the shadows of the coarse heights were blurry black patches)
@@ -450,9 +548,9 @@ void main() {
 // the sea's glint: the sun mirrored on the water (the picture's dark blue), a sharp spot and a wide sheen of waves
   if (lit > 0.5 && seaG > 0.0 && kl > 0.0) { float nh = max(dot(n, hw), 0.0);
     float wet = smoothstep(0.03, 0.12, c.b - max(c.r, c.g * 0.85)) * (1.0 - smoothstep(0.35, 0.6, c.r + c.g));
-    c += vec3(1.0, 0.93, 0.8) * seaG * wet * min(kl, 1.0) * (pow(nh, 250.0) * 2.5 + pow(nh, 30.0) * 0.2); }
+    c += vec3(1.0, 0.93, 0.8) * seaG * wet * min(kl, 1.0) * (pow(nh, 250.0) * 2.5 * lodW(2.0, 3.0) + pow(nh, 30.0) * 0.2); }
 // the grains' glints, close by (up to about 1e-4 radii away)
-  if (lit > 0.5 && glint > 0.0 && terr && kl > 0.0 && th < 1e-4) c += vec3(1.5, 1.45, 1.35) * glint * min(kl, 1.0) * grains(eyeL + d * th, n, hw, fpt) * (1.0 - smoothstep(3e-5, 1e-4, th));
+  if (lit > 0.5 && glint > 0.0 && terr && kl > 0.0 && th < 1e-4 && !off(64)) c += vec3(1.5, 1.45, 1.35) * glint * min(kl, 1.0) * grains(eyeL + d * th, n, hw, fpt) * (1.0 - smoothstep(3e-5, 1e-4, th));
 // close by, a band about 10 pixels on each side of the smooth ball's horizon line fades to black (the edge
 // against the black sky shows no pixel steps, cheaper than multisampling), and the ground far off dims a little
   if (terr) { float e = length(eye), dh = sqrt(max(e * e - 1.0, 1e-9)), ah = asin(min(1.0 / e, 1.0)), a = acos(clamp(-dot(d, eye) / e, -1.0, 1.0)), w = 10.0 * pix;
@@ -470,7 +568,7 @@ void main() {
     if (hx > 0.0) { float hl = lum(vec2(u, v)); vec3 q = p * 5.0;
       vec2 wq = vec2(hfb(q + vec3(1.7, 9.2, 3.1)), hfb(q + vec3(8.3, 2.8, 5.4))) - 0.5;
       float n = hfb(q * 1.7 + vec3(wq * 2.4, wq.x - wq.y));
-      float rv = 1.0 - abs(2.0 * gvnoise(p * 15.0 + vec3(wq.yx * 3.0, wq.x * 2.0)) - 1.0), vein = rv * rv * rv * rv; vein *= vein;
+      float lv = lodW(2.0, 3.0), rv = lv > 0.0 ? 1.0 - abs(2.0 * gvnoise(p * 15.0 + vec3(wq.yx * 3.0, wq.x * 2.0)) - 1.0) : 0.0, vein = rv * rv * rv * rv; vein *= vein * lv;
       float h = clamp(hw * 0.82 + (n - 0.5) * 1.15 + 0.25 * hl * hw + vein * 0.8 * hx * (1.0 - 0.5 * hw), 0.0, 1.5);
       vec3 g = mix(vec3(0.42, 0.05, 0.02), vec3(0.86, 0.22, 0.04), smoothstep(0.0, 0.35, h));
       g = mix(g, vec3(1.0, 0.55, 0.12), smoothstep(0.28, 0.62, h)); g = mix(g, vec3(1.0, 0.84, 0.4), smoothstep(0.58, 0.95, h));
@@ -484,11 +582,7 @@ void main() {
     vec3 L = texture(ltex, lonlat(p)).rgb; c += L * vec3(1.0, 0.88, 0.65) * lgain * (1.0 - smoothstep(-0.12, 0.06, s));
   }
 // the air in front of the ground: thicker towards the rim
-  if (air > 0.0 && useWin < 0.5) {
-    float R = 1.0 + air; float t0 = -b - sqrt(max(R * R - q2, 0.0));
-    vec4 g = airGlow(d, p, 0.0, max(th - max(t0, 0.0), 0.0), true);
-    c = mix(c, g.rgb, g.a * 0.85);
-  }
+  c = airGround(c, d, p, th, b, q2);
 // a sharper picture fades in as it comes closer (0.85 to 0.55 radii away), so that it does not jump in over
 // the ball's own picture when the game changes the pictures; and, close by too, round the point under the eye
 // (0.10 to 0.18 radians): the game's pieces reach at least that far, so their outer edge (and their finer
@@ -498,8 +592,7 @@ void main() {
   if (fa <= 0.0) discard;
   DEPTH(th); o = vec4(min(c, vec3(1.0)) * fa, fa);
 // the part of an edge pixel the ball leaves: the air behind it
-  if (soft && cover < 1.0 && air > 0.0) { float R = 1.0 + air; vec4 g = airGlow(d, q, max(sqrt(q2) - 1.0, 0.0) / air, 2.0 * sqrt(max(R * R - q2, 0.0)), false);
-    o += vec4(min(g.rgb, vec3(1.0)) * g.a, g.a) * (1.0 - cover); }
+  if (soft && cover < 1.0 && air > 0.0) o += airSky(d, q, q2, b) * (1.0 - cover);
 // the rings in front of the ball (behind it they are hidden); at the edge the part the ball leaves sees them too
   if (tr > 0.0 && (tr < th || cover < 1.0)) { float k = tr < th ? 1.0 : 1.0 - cover; o = rg * k + o * (1.0 - rg.a * k); }
 }

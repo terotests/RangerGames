@@ -27,6 +27,10 @@
 //!   air, airColor,               // with a texture: glowing air this many radii high (0.02 is
 //!                                // ~130 km on the Earth), lit by the sun, brightest looking
 //!                                // towards it past the rim (a sunrise); replaces `glow`'s layers
+//!   scatter: true | gain | { gain, mie },  // the air lit after O'Neil (GPU Gems 2 ch. 16) instead of
+//!                                // the glow: airColor is the Rayleigh colour (the Earth's blue,
+//!                                // Mars' red-brown), mie the dust and haze against the Earth's (1);
+//!                                // gain the sunlight's strength (1)
 //!   lights, lightsGain,          // with a texture: a picture of city lights read on the night side
 //!   relief,                      // with a texture: its brightness read as height tilts the
 //!                                // ground for the sun, so hills and craters get shadows
@@ -40,6 +44,8 @@
 //!   heightScale,                 // the bumps' coarsest size (same units, default r / 60)
 //!   heightRelief,                // how much the sharp picture tilts the ground (default 1: true)
 //!   heightCraters,               // made-up craters in the bumps: 0 none, 1 deep (a fifth of their width)
+//!   regolith,                    // with real heights: close by small pits and lumps in the ground's shading, 0..2
+//!                                // (made up, fixed to the place, finer as the eye comes nearer, down to millimetres)
 //!   dust, glint, seaGlint,       // with a texture: light that changes with the eye, 0..1 (a headset's
 //!                                // two eyes see it differently): dust, regolith's light (no darker
 //!                                // limb, a bright halo opposite the sun); glint, close by grains that
@@ -275,6 +281,9 @@ pub struct Globe {
     pub terrain_ok: bool,
     /// glowing air round a textured ball: its height in radii and colour
     air: f64,
+    /// the air lit after O'Neil: the sunlight's strength (0: the older glow) and the dust (Mie, the Earth = 1)
+    scatter: f64,
+    scatter_mie: f64,
     /// rings in the ball's equator plane, drawn by the host's ball shader
     /// (draw.rs `sphere`, 44 numbers): "colour|opacity" pictures (a strip,
     /// inner edge on the left) and the inner and outer edge in radii
@@ -322,6 +331,8 @@ pub struct Globe {
     dust: f64,
     glint: f64,
     sea_glint: f64,
+    /// close by, made-up small pits in the shading (draw.rs `sphere` 124), 0..2
+    regolith: f64,
 }
 
 fn opt_color(v: &Json, old: Option<V3>) -> Option<V3> {
@@ -426,6 +437,8 @@ impl Globe {
             terrain_ok: false,
             drawn: 0,
             air: 0.0,
+            scatter: 0.0,
+            scatter_mie: 1.0,
             rings: String::new(),
             ring_in: 0.0,
             ring_out: 0.0,
@@ -451,6 +464,7 @@ impl Globe {
             dust: 0.0,
             glint: 0.0,
             sea_glint: 0.0,
+            regolith: 0.0,
         }
     }
 
@@ -504,6 +518,16 @@ impl Globe {
             self.texture = t;
         }
         self.air = a.get("air").as_num(self.air).clamp(0.0, 0.5);
+        match a.get("scatter") {
+            Json::Bool(b) => self.scatter = if b { 1.0 } else { 0.0 },
+            Json::Num(g) => self.scatter = g.clamp(0.0, 20.0),
+            Json::Obj(_) => {
+                let o = a.get("scatter");
+                self.scatter = o.get("gain").as_num(1.0).clamp(0.0, 20.0);
+                self.scatter_mie = o.get("mie").as_num(1.0).clamp(0.0, 50.0);
+            }
+            _ => {}
+        }
         // rings: { src: "colour.png|opacity.png", inner, outer } (radii); false: none
         match a.get("rings") {
             Json::Bool(false) => self.rings.clear(),
@@ -599,6 +623,7 @@ impl Globe {
         self.dust = a.get("dust").as_num(self.dust).clamp(0.0, 1.0);
         self.glint = a.get("glint").as_num(self.glint).clamp(0.0, 1.0);
         self.sea_glint = a.get("seaGlint").as_num(self.sea_glint).clamp(0.0, 1.0);
+        self.regolith = a.get("regolith").as_num(self.regolith).clamp(0.0, 2.0);
         if let Json::Arr(v) = a.get("detail") {
             self.detail = v.iter().take(8).filter_map(|d| {
                 let src = d.get("src").as_str();
@@ -1212,7 +1237,18 @@ impl Globe {
     /// The surface as one sphere command (kind 8) the host fills from the
     /// texture: the disc's box on the screen and the camera in the globe's
     /// own frame, the radius 1 (see draw.rs `sphere`).
+    /// The textured ball and its detail pictures, each sphere command with
+    /// the ball's level of detail (lod.rs): drawn by the host every frame,
+    /// its costly parts faded out as the ball gets smaller on the screen.
     fn render_textured(&mut self, out: &mut DrawStream, cam: &Cam3, place: &Place3, cap: &Cap, to_eye: V3, sun_local: Option<V3>) {
+        let at = out.nums.len();
+        self.render_textured_all(out, cam, place, cap, to_eye, sun_local);
+        let dist = dot(to_eye, to_eye).sqrt();
+        let size = crate::lod::screen_size(place.radius, dist, cam.focal);
+        out.spheres_lod(at, crate::lod::globe_level(size * 0.5));
+    }
+
+    fn render_textured_all(&mut self, out: &mut DrawStream, cam: &Cam3, place: &Place3, cap: &Cap, to_eye: V3, sun_local: Option<V3>) {
         let (w, h) = (cam.w, cam.h);
         // all of it behind the camera: nothing to draw
         let reach = if self.rings.is_empty() { 1.0 } else { self.ring_out };
@@ -1310,10 +1346,14 @@ impl Globe {
         // the 124-number form (draw.rs `sphere`): close over real ground the eye's remainder past its 32 bits (two
         // eyes 6 cm apart are then 6 cm apart on the Moon too), and the light that changes with the eye
         let view_light = self.dust > 0.0 || self.glint > 0.0 || self.sea_glint > 0.0;
-        let w124 = (terrain && near) || view_light;
+        let scatter = self.air > 0.0 && self.scatter > 0.0;
+        // the 128-number form: [124] the regolith's pits (only close over real ground, with the eye's remainder)
+        let w128 = terrain && near && self.regolith > 0.0;
+        let w124 = (terrain && near) || view_light || scatter || w128;
         let tail: [f32; 8] = [
-            (e[0] - params[0] as f64) as f32, (e[1] - params[1] as f64) as f32, (e[2] - params[2] as f64) as f32, 0.0,
-            self.dust as f32, self.glint as f32, self.sea_glint as f32, 0.0,
+            (e[0] - params[0] as f64) as f32, (e[1] - params[1] as f64) as f32, (e[2] - params[2] as f64) as f32,
+            if scatter { self.scatter as f32 } else { 0.0 },
+            self.dust as f32, self.glint as f32, self.sea_glint as f32, self.scatter_mie as f32,
         ];
         let extra = self.air > 0.0 || !self.lights.is_empty() || self.relief != 0.0 || terrain || rings || flow.is_some() || vort.is_some() || (self.hot[4] > 0.0 && self.hot[2] > 0.0) || self.star[2] > 0.0 || w124;
         // the 32-number form: [20..24] the window (here the whole map), then the air,
@@ -1387,6 +1427,9 @@ impl Globe {
                 params.resize(116, 0.0);
                 params.extend_from_slice(&tail);
             }
+            if w128 {
+                params.extend_from_slice(&[self.regolith as f32, 0.0, 0.0, 0.0]);
+            }
         }
         out.sphere_rings(x0, y0, x1 - x0, y1 - y0, &self.texture, &self.lights, &heights, if rings { &self.rings } else { "" }, &params);
         params.truncate(20);
@@ -1398,7 +1441,7 @@ impl Globe {
         // the host only inside its window, in the box its part of the
         // surface takes on the screen
         let near_c0 = (cap.c0.clamp(-1.0, 1.0).acos() + (2.0 * (self.terrain_high() / rr).max(0.0)).sqrt() + 0.02).min(std::f64::consts::PI).cos();
-        for (src, win, wsun, dh) in self.detail.iter() {
+        for (wi, (src, win, wsun, dh)) in self.detail.iter().enumerate() {
             let n = 8;
             let (mut a0, mut b0, mut a1, mut b1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
             let mut seen = false;
@@ -1457,11 +1500,40 @@ impl Globe {
                 p.resize(116, 0.0);
                 p.extend_from_slice(&tail);
             }
+            if w128 {
+                p.extend_from_slice(&[self.regolith as f32, 0.0, 0.0, 0.0]);
+            }
+            // the 132-number form: [128-131] a window drawn after this one (the most of this one it covers):
+            // close over real ground it covers its own part opaquely round the point under the eye, so this one
+            // leaves it out instead of shading it too (Apollo 11 at the pad: the wide window and the NAC window
+            // with its heights both shaded the whole screen)
+            if terrain && near && w124 {
+                if let Some(c) = detail_cut(&self.detail, wi) {
+                    p.resize(128, 0.0);
+                    p.extend(c.iter().map(|v| *v as f32));
+                }
+            }
             // the window's own heights: a third name, "shading|shape|window heights"
             let wh = if terrain && !dh.is_empty() { format!("{}|{}", heights, dh) } else { heights.clone() };
             out.sphere_terrain(px0, py0, px1 - px0, py1 - py0, src, &self.lights, &wh, &p);
         }
     }
+}
+
+/// The window drawn after window `i` that covers the most of it (u of the later one moved by a whole turn to
+/// lie next to it), if any covers some of it.
+fn detail_cut(detail: &[(String, [f64; 4], [f64; 2], String)], i: usize) -> Option<[f64; 4]> {
+    let a = detail.get(i)?.1;
+    let mut best: Option<([f64; 4], f64)> = None;
+    for (_, w, _, _) in detail.iter().skip(i + 1) {
+        let sh = if w[0] - a[0] > 0.5 { -1.0 } else if w[0] - a[0] < -0.5 { 1.0 } else { 0.0 };
+        let c = [w[0] + sh, w[1], w[2] + sh, w[3]];
+        let ov = (c[2].min(a[2]) - c[0].max(a[0])).max(0.0) * (c[3].min(a[3]) - c[1].max(a[1])).max(0.0);
+        if ov > 0.0 && best.map_or(true, |(_, o)| ov > o) {
+            best = Some((c, ov));
+        }
+    }
+    best.map(|(c, _)| c)
 }
 
 /// The detail windows together, when they cover one rectangle of the map (u may run past 0 or 1 across the date line).
@@ -2130,6 +2202,25 @@ mod tests {
     }
 
     #[test]
+    fn each_sphere_command_has_the_balls_level_of_detail() {
+        let mut g = Globe::new();
+        let a = rg_core::json::parse(&format!(r#"{{"regions":[["A","x",{}]],"texture":"img/earth.jpg","grid":false,"glow":false,"border":false}}"#, square(0.0, 0.0)));
+        g.command(&a);
+        let place = Place3 { centre: [0.0; 3], radius: 2.0, axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] };
+        let mut level = |eye: f64| {
+            let mut out = DrawStream::new();
+            g.render_3d(&mut out, &cam_at([eye, 0.0, 0.0], [-1.0, 0.0, 0.0]), &place, Some([10.0, 0.0, 0.0]), false, true);
+            assert_eq!(out.nums[0], 8.0);
+            out.nums[12] as f64 - 1.0
+        };
+        // big on the screen (radius ~106 units): in full
+        assert_eq!(level(6.0), 0.0);
+        // farther: higher, smoothly (4x the distance ~ 2 levels more)
+        let (a, b) = (level(24.0), level(48.0));
+        assert!(a > 1.0 && a < 2.5 && (b - a - 1.0).abs() < 0.05, "{a} {b}");
+    }
+
+    #[test]
     fn real_heights_are_40_numbers_and_the_pictures_as_string_3() {
         let mut g = Globe::new();
         let a = rg_core::json::parse(&format!(r##"{{"regions":[["A","x",{}]],"texture":"img/moon.jpg","grid":false,"border":false,"glow":false,
@@ -2259,6 +2350,75 @@ mod tests {
         let mut out = DrawStream::new();
         g2.render_3d(&mut out, &cam_at([rr * 3.0, 0.0, 0.0], [-1.0, 0.0, 0.0]), &place, Some([1.0, 0.0, 0.0]), false, true);
         assert_eq!(out.nums[22], 40.0);
+    }
+
+    // the regolith's pits: close over real ground the ball and each window get 128 numbers, [124] the strength;
+    // far off nothing is added
+    #[test]
+    fn close_by_the_regolith_goes_in_the_128_number_form() {
+        let mut g = Globe::new();
+        g.command(&rg_core::json::parse(r##"{"texture":"img/moon.jpg","grid":false,"border":false,"glow":false,
+            "height":"img/moon-height.png","heightShape":"img/moon-shape.png","heightMin":-9,"heightMax":10.7,"regolith":0.7,
+            "detail":[{"src":"img/d/0_3.jpg","u0":0.0,"v0":0.0,"u1":1.0,"v1":1.0}]}"##));
+        g.texture_in("/games/x");
+        g.terrain_ok = true;
+        g.detail_ok = true;
+        let rr = 1737.4;
+        let place = Place3 { centre: [0.0; 3], radius: rr, axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] };
+        let mut sizes = |eye: V3, fwd: V3| -> Vec<Vec<f32>> {
+            let mut out = DrawStream::new();
+            g.render_3d(&mut out, &cam_at(eye, fwd), &place, Some([0.3, 0.2, 0.9]), false, true);
+            let n = out.nums;
+            let (mut i, mut ps) = (0, Vec::new());
+            while i < n.len() {
+                let k = n[i + 22] as usize;
+                if n[i] == 8.0 {
+                    ps.push(n[i + 23..i + 23 + k].to_vec());
+                }
+                i += 23 + k;
+            }
+            ps
+        };
+        let near = sizes([0.0, 0.0, rr + 0.002], [1.0, 0.0, 0.0]);
+        assert_eq!(near.len(), 2, "the ball and its window");
+        for p in &near {
+            assert_eq!(p.len(), 128);
+            assert!((p[124] - 0.7).abs() < 1e-6);
+        }
+        let far = sizes([rr * 3.0, 0.0, 0.0], [-1.0, 0.0, 0.0]);
+        assert!(far.iter().all(|p| p.len() < 128));
+    }
+
+    // close by, a window under a later one leaves the later one's part out (132 numbers, [128-131] its window)
+    #[test]
+    fn a_window_under_a_later_one_names_it_to_be_left_out() {
+        let mut g = Globe::new();
+        g.command(&rg_core::json::parse(r##"{"texture":"img/moon.jpg","grid":false,"border":false,"glow":false,
+            "height":"img/moon-height.png","heightShape":"img/moon-shape.png","heightMin":-9,"heightMax":10.7,
+            "detail":[{"src":"img/wide.jpg","u0":0.4,"v0":0.4,"u1":0.6,"v1":0.6},
+                      {"src":"img/nac.jpg","u0":0.49,"v0":0.49,"u1":0.51,"v1":0.51,"height":"img/nac-h.webp"}]}"##));
+        g.texture_in("/games/x");
+        g.terrain_ok = true;
+        g.detail_ok = true;
+        let rr = 1737.4;
+        let place = Place3 { centre: [0.0; 3], radius: rr, axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] };
+        let mut out = DrawStream::new();
+        // just above the window's middle (u 0.5 v 0.5: lon 0, lat 0), looking along the ground
+        g.render_3d(&mut out, &cam_at([rr + 0.01, 0.0, 0.0], [0.0, 1.0, 0.0]), &place, Some([0.3, 0.2, 0.9]), false, true);
+        let n = out.nums;
+        let (mut i, mut ps) = (0, Vec::new());
+        while i < n.len() {
+            let k = n[i + 22] as usize;
+            if n[i] == 8.0 {
+                ps.push(n[i + 23..i + 23 + k].to_vec());
+            }
+            i += 23 + k;
+        }
+        assert_eq!(ps.len(), 3, "the ball and its two windows");
+        assert!(ps[0].len() < 132, "the ball has its hole instead");
+        assert_eq!(ps[1].len(), 132);
+        assert_eq!(&ps[1][128..132], &[0.49, 0.49, 0.51, 0.51]);
+        assert!(ps[2].len() < 132, "nothing is drawn after the last window");
     }
 
     #[test]

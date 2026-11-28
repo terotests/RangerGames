@@ -12,7 +12,8 @@
 //!                                     // under water (see `Water`): light and distance take each
 //!                                     // colour away at its own rate (red first), sunlight
 //!                                     // ripples over the faces (caustics); water: false ends it
-//! rg.three("camera", { x, y, z, lookAt: [x, y, z], fov, up: [x, y, z] })
+//! rg.three("camera", { x, y, z, lookAt: [x, y, z], fov, up: [x, y, z], near })
+//!                    near: the near plane in the game's units (0.05); it stays until set again
 //! rg.three("light",  { id, type: "ambient" | "directional" | "point", color, intensity, x, y, z, range })
 //!                    type "env": a still surrounding that objects with env > 0 mirror
 //!                    (a polished hull over a moon): x, y, z the way up, color the ground
@@ -24,6 +25,9 @@
 //!                                               // triangle (else `color`), glow: the triangles drawn
 //!                                               // unlit; smooth: true lights a corner (normals and
 //!                                               // colours averaged, GL); a ship from RangerSpaceshipBuilder
+//!                                               // src: "rocks/eros.rgm" a baked mesh file instead of
+//!                                               // verts, tris and colors (`mesh_file`; part: which of
+//!                                               // its meshes, 0; a lod entry { px, part } takes another)
 //!                             | "dust"         // as puffs with two numbers more a puff (seed, age 0…1):
 //!                                               // a few lumps turning round it and drifting apart with age
 //!                             | "puffs"        // soft round puffs facing the eye (smoke, a cloud):
@@ -231,6 +235,53 @@ fn tri_mesh(a: &Json) -> Mesh {
         m.glow.push(glow_in.binary_search(&i).is_ok());
     }
     m
+}
+
+/// The meshes of a baked mesh file (a mesh's `src`, "RGM1"): made ahead by a
+/// tool, read as they are, with no numbers through the game's script. Little
+/// endian: "RGM1", u32 the count of parts; a part: u32 corners, u32 triangles,
+/// the corners x, y, z (f32), the triangles' three corners (u16 when the part
+/// has at most 65 536 corners, else u32), a colour r, g, b (u8) a triangle.
+/// A file that ends early gives the whole parts before the end.
+fn mesh_file(b: &[u8]) -> Vec<Mesh> {
+    let mut out = Vec::new();
+    if b.len() < 8 || &b[0..4] != b"RGM1" {
+        return out;
+    }
+    let u32_at = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as usize;
+    let parts = u32_at(4).min(64);
+    let mut at = 8;
+    for _ in 0..parts {
+        if at + 8 > b.len() {
+            break;
+        }
+        let (nv, nt) = (u32_at(at), u32_at(at + 4));
+        at += 8;
+        let wide = nv > 65536;
+        let need = nv.saturating_mul(12).saturating_add(nt.saturating_mul(if wide { 12 } else { 6 })).saturating_add(nt.saturating_mul(3));
+        if need > b.len() - at {
+            break;
+        }
+        let verts: Vec<V3> = (0..nv).map(|i| {
+            let f = |k: usize| f32::from_le_bytes([b[at + i * 12 + k], b[at + i * 12 + k + 1], b[at + i * 12 + k + 2], b[at + i * 12 + k + 3]]) as f64;
+            [f(0), f(4), f(8)]
+        }).collect();
+        at += nv * 12;
+        let mut m = Mesh::plain(verts, Vec::with_capacity(nt));
+        let idx = at;
+        at += nt * if wide { 12 } else { 6 };
+        for t in 0..nt {
+            let c: Vec<usize> = (0..3).map(|k| if wide { u32_at(idx + (t * 3 + k) * 4) } else { u16::from_le_bytes([b[idx + (t * 3 + k) * 2], b[idx + (t * 3 + k) * 2 + 1]]) as usize }).collect();
+            if c.iter().any(|&k| k >= nv) {
+                continue;
+            }
+            m.faces.push(c);
+            m.cols.push([b[at + t * 3] as f64 / 255.0, b[at + t * 3 + 1] as f64 / 255.0, b[at + t * 3 + 2] as f64 / 255.0]);
+        }
+        at += nt * 3;
+        out.push(m);
+    }
+    out
 }
 
 fn ring(r: f64, y: f64, n: usize, phase: f64) -> Vec<V3> {
@@ -469,6 +520,96 @@ impl Label {
     }
 }
 
+/// An object's mesh from its "add" (or one `lod` entry, `parent` the
+/// object's own: an entry without a shape takes the object's).
+fn obj_mesh(a: &Json, shape: &str, size: &[f64], detail: Option<usize>) -> Mesh {
+    if label_shape(shape) {
+        Mesh::plain(Vec::new(), Vec::new())
+    } else if shape == "heightfield" {
+        let hs: Vec<f64> = a.get("heights").items().iter().map(|v| v.as_num(0.0)).collect();
+        heightfield(size, &hs)
+    } else if shape == "mesh" {
+        tri_mesh(a)
+    } else if shape == "puffs" || shape == "dust" || shape == "burst" || shape == "splats" {
+        Mesh::plain(Vec::new(), Vec::new())
+    } else {
+        mesh(shape, size, detail.unwrap_or(a.get("detail").as_num(12.0) as usize))
+    }
+}
+
+/// The shapes `detail: "auto"` makes coarser forms of (their detail is a
+/// count of segments round): the segments and each form's limit on the
+/// screen (units across), finest first.
+const AUTO_DETAIL: [(usize, f64); 4] = [(48, f64::MAX), (24, 160.0), (12, 60.0), (6, 16.0)];
+
+/// The object's forms of detail from its "add":
+///
+/// - `lod: [{ px: 40, shape: "mesh", verts, tris, colors }, { px: 8, shape: "box", size: [1] }, { px: 2, hide: true }]`:
+///   each entry is a coarser form, drawn once the object is under `px`
+///   units across on the screen (its bounding ball's diameter; units are
+///   about CSS pixels); `hide: true` draws nothing (too small to see).
+///   An entry without a shape takes the object's shape and size, so
+///   `{ px: 30, detail: 8 }` is the same sphere with fewer segments.
+///   `{ px: 400, part: 1 }` is part 1 of the object's baked mesh file (`src`).
+/// - `detail: "auto"` on a sphere, cylinder or cone: 48, 24, 12 and 6
+///   segments by its size.
+/// - `lodMargin` (0.15): how far past a limit before the form changes.
+fn lod_forms(o: &mut Obj, a: &Json, shape: &str, size: &[f64], parts: &mut [Option<Mesh>]) {
+    let mut forms: Vec<Mesh> = Vec::new();
+    let mut px: Vec<f64> = Vec::new();
+    let auto = a.get("detail").as_str() == "auto" && matches!(shape, "sphere" | "cylinder" | "cone");
+    if auto {
+        for (i, (seg, lim)) in AUTO_DETAIL.iter().enumerate() {
+            forms.push(mesh(shape, size, *seg));
+            if i > 0 {
+                px.push(*lim);
+            }
+        }
+    } else {
+        let entries = a.get("lod").items();
+        if entries.is_empty() {
+            return;
+        }
+        let mut steps: Vec<(f64, Mesh)> = Vec::new();
+        for e in entries.iter() {
+            let lim = e.get("px").as_num(0.0);
+            if lim <= 0.0 {
+                continue;
+            }
+            let m = if e.get("hide").as_bool() {
+                Mesh::plain(Vec::new(), Vec::new())
+            } else if let Some(m) = (!e.get("part").is_null()).then(|| parts.get_mut(e.get("part").as_num(0.0).max(0.0) as usize).and_then(|m| m.take())).flatten() {
+                // a part of the object's baked mesh file
+                m
+            } else {
+                let es = e.get("shape").as_str();
+                let (sh, sz): (String, Vec<f64>) = if es.is_empty() {
+                    (shape.to_string(), if e.get("size").is_null() { size.to_vec() } else { e.get("size").items().iter().map(|v| v.as_num(1.0)).collect() })
+                } else {
+                    (es, e.get("size").items().iter().map(|v| v.as_num(1.0)).collect())
+                };
+                obj_mesh(e, &sh, &sz, None)
+            };
+            steps.push((lim, m));
+        }
+        if steps.is_empty() {
+            return;
+        }
+        steps.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
+        forms.push(std::mem::replace(&mut o.mesh, Mesh::plain(Vec::new(), Vec::new())));
+        for (lim, m) in steps {
+            px.push(lim);
+            forms.push(m);
+        }
+    }
+    o.lod_r = forms.iter().flat_map(|m| m.verts.iter()).map(|v| dot(*v, *v).sqrt()).fold(0.0, f64::max);
+    // the finest form in use; its slot empty
+    o.mesh = std::mem::replace(&mut forms[0], Mesh::plain(Vec::new(), Vec::new()));
+    o.forms = forms;
+    o.lod_px = px;
+    o.lod_at = 0;
+}
+
 struct Obj {
     id: String,
     mesh: Mesh,
@@ -520,6 +661,20 @@ struct Obj {
     shader: String,
     /// material.u as "name=1;tint=1,0.5,0.2" (u_ + name in the GLSL)
     uniforms: String,
+    /// Level of detail (lod.rs): the object's other forms, a coarser one each
+    /// step (`lod: [{ px, shape, ... }]` or `detail: "auto"`). forms[i] is
+    /// step i's mesh, except the step in use, whose mesh is `mesh` (its slot
+    /// then holds an empty one). Empty: one form.
+    forms: Vec<Mesh>,
+    /// each coarser step's limit: step i + 1 is drawn below lod_px[i] units
+    /// across on the screen (largest first)
+    lod_px: Vec<f64>,
+    /// the step in use
+    lod_at: usize,
+    /// the finest form's reach from its middle (before `scale`)
+    lod_r: f64,
+    /// how far past a limit the size must go before the step changes (0.15)
+    lod_margin: f64,
 }
 
 /// An object's `material: { shader, u }` into its shader name and uniforms.
@@ -915,6 +1070,8 @@ pub struct Scene {
     /// the camera's up (default world up): a ship can roll over
     up: V3,
     fov: f64,
+    /// the near plane, in the game's units (camera `near`; 0.05)
+    near: f64,
     /// polygons drawn in the last frame
     pub drawn: usize,
     /// the host draws depth-tested triangles (set by the engine every frame)
@@ -934,6 +1091,8 @@ pub struct Scene {
     pub dir: String,
     /// the host draws liquid splats (draw kind 10; set by the engine every frame)
     pub splats_ok: bool,
+    /// the bytes of the mesh file (`src`) the next add reads (lib.rs reads them)
+    pub mesh_bytes: Option<Vec<u8>>,
     /// the bytes of the "splats" file the next add reads (lib.rs reads them)
     pub splat_bytes: Option<Vec<u8>>,
     /// the game's shaders (rg.shader): name and rg_shader key ("" when it failed)
@@ -1119,6 +1278,7 @@ impl Scene {
             look: [0.0, 0.0, 0.0],
             up: [0.0, 1.0, 0.0],
             fov: 50.0,
+            near: 0.05,
             drawn: 0,
             gl: false,
             unified: false,
@@ -1134,6 +1294,7 @@ impl Scene {
             dir: String::new(),
             splats_ok: false,
             splat_bytes: None,
+            mesh_bytes: None,
             shaders: Vec::new(),
             tris: Vec::new(),
             eye: None,
@@ -1214,6 +1375,8 @@ impl Scene {
                     }
                 }
                 self.fov = a.get("fov").as_num(self.fov);
+                // a world in kilometres seen from a metre away (VR at 1:1) needs it closer
+                self.near = a.get("near").as_num(self.near).clamp(1e-7, 1e6);
             }
             "light" => {
                 let id = a.get("id").as_str();
@@ -1250,18 +1413,7 @@ impl Scene {
                 let o = Obj {
                     id: id.clone(),
                     label,
-                    mesh: if label_shape(&shape) {
-                        Mesh::plain(Vec::new(), Vec::new())
-                    } else if hf {
-                        let hs: Vec<f64> = a.get("heights").items().iter().map(|v| v.as_num(0.0)).collect();
-                        heightfield(&size, &hs)
-                    } else if shape == "mesh" {
-                        tri_mesh(a)
-                    } else if shape == "puffs" || shape == "dust" || shape == "burst" || shape == "splats" {
-                        Mesh::plain(Vec::new(), Vec::new())
-                    } else {
-                        mesh(&shape, &size, a.get("detail").as_num(12.0) as usize)
-                    },
+                    mesh: obj_mesh(a, &shape, &size, None),
                     hf: if hf { Some(size.clone()) } else { None },
                     color: color(&a.get("color"), [0.8, 0.8, 0.8]),
                     pos: get3(a, ["x", "y", "z"], [0.0; 3]),
@@ -1288,8 +1440,22 @@ impl Scene {
                     },
                     shader: String::new(),
                     uniforms: String::new(),
+                    forms: Vec::new(),
+                    lod_px: Vec::new(),
+                    lod_at: 0,
+                    lod_r: 0.0,
+                    lod_margin: a.get("lodMargin").as_num(0.15).clamp(0.0, 0.9),
                 };
                 let mut o = o;
+                // a baked mesh file: the object's mesh is one of its parts
+                let mut parts: Vec<Option<Mesh>> = self.mesh_bytes.take().map(|b| mesh_file(&b)).unwrap_or_default().into_iter().map(Some).collect();
+                if shape == "mesh" && !parts.is_empty() {
+                    let k = a.get("part").as_num(0.0).max(0.0) as usize;
+                    if let Some(m) = parts.get_mut(k).and_then(|m| m.take()) {
+                        o.mesh = m;
+                    }
+                }
+                lod_forms(&mut o, a, &shape, &size, &mut parts);
                 if o.burst.is_none() && o.splats.is_none() {
                     read_material(a, &mut o.shader, &mut o.uniforms);
                 }
@@ -1586,6 +1752,7 @@ impl Scene {
                 b.advance();
             }
         }
+        self.pick_lods(w, h);
         if self.eyes_only {
             return;
         }
@@ -1669,7 +1836,7 @@ impl Scene {
         // the camera, or a VR eye (symmetric there: its middle is w/2, h/2)
         let (eye, r, u, f, focal, _, _) = self.view_basis(w, h);
         self.fog_eye.set(eye);
-        let near = 0.05;
+        let near = self.near;
         if !self.stars.is_empty() {
             // tiny squares, in three brightnesses, each as one path
             let mut groups: [(Vec<f32>, Vec<f32>); 3] = [(Vec::new(), Vec::new()), (Vec::new(), Vec::new()), (Vec::new(), Vec::new())];
@@ -1963,7 +2130,7 @@ impl Scene {
         }
         // the camera, or a VR eye (symmetric: its middle is w/2, h/2)
         let (cam, r, u, f, focal, _, _) = self.view_basis(w, h);
-        let near = 0.05;
+        let near = self.near;
         let to_view = |p: V3| -> V3 {
             let d = sub(p, cam);
             [dot(d, r), dot(d, u), dot(d, f)]
@@ -2060,6 +2227,38 @@ impl Scene {
 
     /// The camera: position, right, up, forward, focal length and the point
     /// straight ahead on the screen. In VR (`eye` set) the eye's.
+    /// Each object with forms of detail (lod.rs) in the form its size on the
+    /// screen calls for, seen from the game camera (a headset's two eyes see
+    /// the same form). Drawn live every frame in that form.
+    fn pick_lods(&mut self, w: f64, h: f64) {
+        if !self.objs.iter().any(|o| !o.lod_px.is_empty()) {
+            return;
+        }
+        let (cam, _, _, _) = self.rig();
+        let focal = if self.eye.is_some() { crate::xr::K } else { (h.max(1.0) / 2.0) / (self.fov.to_radians() / 2.0).tan() };
+        let _ = w;
+        for o in self.objs.iter_mut() {
+            if o.lod_px.is_empty() {
+                continue;
+            }
+            let d = sub(o.pos, cam);
+            let k = o.scale[0].abs().max(o.scale[1].abs()).max(o.scale[2].abs());
+            let size = crate::lod::screen_size(o.lod_r * k, dot(d, d).sqrt(), focal);
+            let step = crate::lod::pick(size, &o.lod_px, o.lod_at, o.lod_margin);
+            if step != o.lod_at {
+                // the form in use back to its slot, the new one out of its slot
+                std::mem::swap(&mut o.mesh, &mut o.forms[o.lod_at]);
+                std::mem::swap(&mut o.mesh, &mut o.forms[step]);
+                o.lod_at = step;
+            }
+        }
+    }
+
+    /// The step of detail object `id` is drawn in (0: its finest form), if it has forms.
+    pub fn lod_step(&self, id: &str) -> Option<usize> {
+        self.objs.iter().find(|o| o.id == id && !o.lod_px.is_empty()).map(|o| o.lod_at)
+    }
+
     fn view_basis(&self, w: f64, h: f64) -> (V3, V3, V3, V3, f64, f64, f64) {
         if let Some(e) = self.eye {
             let (cx, cy) = e.centre();
@@ -2164,7 +2363,7 @@ impl Scene {
                 push(&mut tris, x, y, 1.0, sky_at(x, y, c));
             }
         }
-        let near = 0.05;
+        let near = self.near;
         let to_view = |p: V3| -> V3 {
             let d = sub(p, cam);
             [dot(d, r), dot(d, u), dot(d, f)]
@@ -2555,6 +2754,58 @@ pub(crate) fn grow(pts: Vec<f32>) -> Vec<f32> {
 mod mesh_tests {
     use super::*;
 
+    fn faces_at(sc: &mut Scene, z: f64) -> (usize, usize) {
+        sc.command("camera", &rg_core::json::parse(&format!(r#"{{ "x": 0, "y": 0, "z": {z}, "lookAt": [0, 0, 0] }}"#)));
+        let mut out = DrawStream::new();
+        sc.render(&mut out, 400.0, 400.0);
+        let o = sc.objs.iter().find(|o| o.id == "s").unwrap();
+        (o.lod_at, o.mesh.faces.len())
+    }
+
+    #[test]
+    fn an_auto_detail_sphere_has_fewer_segments_far_off() {
+        let mut sc = Scene::new();
+        sc.command("add", &rg_core::json::parse(r#"{ "id": "s", "shape": "sphere", "size": [1], "detail": "auto" }"#));
+        let (s0, f0) = faces_at(&mut sc, 2.0);
+        let (s1, f1) = faces_at(&mut sc, 20.0);
+        let (s3, f3) = faces_at(&mut sc, 400.0);
+        assert_eq!(s0, 0);
+        assert!(s1 > s0 && f1 < f0, "{s1} {f1} {f0}");
+        assert_eq!(s3, 3);
+        assert!(f3 < f1);
+        // back close: the finest again, with all its faces
+        assert_eq!(faces_at(&mut sc, 2.0), (s0, f0));
+    }
+
+    #[test]
+    fn lod_entries_replace_the_mesh_by_size_and_hide_it_when_tiny() {
+        let mut sc = Scene::new();
+        sc.command("add", &rg_core::json::parse(r#"{ "id": "s", "shape": "sphere", "size": [1], "detail": 32,
+            "lod": [{ "px": 3, "hide": true }, { "px": 60, "shape": "box", "size": [1] }] }"#));
+        assert_eq!(sc.lod_step("s"), Some(0));
+        // 1 unit wide at 3 units: big, the sphere
+        let (a, fa) = faces_at(&mut sc, 3.0);
+        assert_eq!(a, 0);
+        assert!(fa > 100);
+        // far: the box (6 faces)
+        assert_eq!(faces_at(&mut sc, 30.0), (1, 6));
+        // very far: nothing
+        assert_eq!(faces_at(&mut sc, 2000.0), (2, 0));
+    }
+
+    #[test]
+    fn a_form_holds_at_its_limit() {
+        let mut sc = Scene::new();
+        sc.command("add", &rg_core::json::parse(r#"{ "id": "s", "shape": "sphere", "size": [1], "lod": [{ "px": 60, "detail": 6 }] }"#));
+        // the distance where it is 60 units across (focal 400 / 2 / tan(fov / 2))
+        let mut z = 3.0;
+        while { let (st, _) = faces_at(&mut sc, z); st == 0 } { z *= 1.01; }
+        let edge = z;
+        // just inside the limit again: still the coarse one (the margin)
+        assert_eq!(faces_at(&mut sc, edge * 0.95).0, 1);
+        assert_eq!(faces_at(&mut sc, edge * 0.7).0, 0);
+    }
+
     #[test]
     fn a_mesh_keeps_a_colour_and_glow_a_face() {
         let a = rg_core::json::parse(r##"{ "shape": "mesh", "color": "#808080",
@@ -2781,6 +3032,38 @@ mod mesh_tests {
         sc.render(&mut out, 400.0, 400.0);
         let n = out.nums.windows(9).filter(|w| w[0] == 6.0 && w[8] > 0.0 && w[8] < 1.0).count();
         assert_eq!(n, 10);
+    }
+
+    #[test]
+    fn a_mesh_comes_from_a_baked_file_with_its_coarser_parts() {
+        // two parts: a tetrahedron (4 corners, 4 triangles) and one triangle
+        let mut f: Vec<u8> = b"RGM1".to_vec();
+        f.extend_from_slice(&2u32.to_le_bytes());
+        let part = |f: &mut Vec<u8>, v: &[[f32; 3]], t: &[[u16; 3]], c: [u8; 3]| {
+            f.extend_from_slice(&(v.len() as u32).to_le_bytes());
+            f.extend_from_slice(&(t.len() as u32).to_le_bytes());
+            for p in v { for x in p { f.extend_from_slice(&x.to_le_bytes()); } }
+            for p in t { for x in p { f.extend_from_slice(&x.to_le_bytes()); } }
+            for _ in t { f.extend_from_slice(&c); }
+        };
+        part(&mut f, &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], &[[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]], [255, 0, 0]);
+        part(&mut f, &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], &[[0, 1, 2]], [0, 255, 0]);
+        let ms = mesh_file(&f);
+        assert_eq!(ms.len(), 2);
+        assert_eq!((ms[0].verts.len(), ms[0].faces.len(), ms[1].faces.len()), (4, 4, 1));
+        assert_eq!(ms[0].face_paint(0, [0.5; 3], false).0, [1.0, 0.0, 0.0]);
+        // cut short: only the whole first part
+        assert_eq!(mesh_file(&f[..f.len() - 2]).len(), 1);
+        assert!(mesh_file(b"nope").is_empty());
+        // in the scene: part 0 is the object, part 1 its coarser form
+        let mut sc = Scene::new();
+        sc.mesh_bytes = Some(f);
+        sc.command("add", &rg_core::json::parse(r#"{ "id": "r", "shape": "mesh", "src": "r.rgm", "lod": [{ "px": 50, "part": 1 }] }"#));
+        let o = sc.objs.iter().find(|o| o.id == "r").unwrap();
+        assert_eq!(o.mesh.faces.len(), 4);
+        assert_eq!(o.forms.len(), 2);
+        assert_eq!(o.forms[1].faces.len(), 1);
+        assert!(sc.mesh_bytes.is_none());
     }
 
     #[test]

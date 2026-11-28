@@ -425,6 +425,21 @@ impl DrawStream {
         }
     }
 
+    /// The level of detail of the sphere commands (kind 8) from `at` on
+    /// (lod.rs `globe_level`): header slot 12 = level + 1 (0, as an older
+    /// engine leaves it: drawn in full). The host's shader fades its costly
+    /// parts out as the level grows (globe.fs `lod`).
+    pub fn spheres_lod(&mut self, at: usize, level: f64) {
+        let mut i = at;
+        while i + HEADER <= self.nums.len() {
+            let nx = self.nums[i + 22] as usize;
+            if self.nums[i] == 8.0 {
+                self.nums[i + 12] = (level.max(0.0) + 1.0) as f32;
+            }
+            i += HEADER + nx;
+        }
+    }
+
     /// `sphere_terrain` with rings (44 numbers; their pictures "colour|opacity"
     /// are string 4, header slot 21, read only with 44 numbers and 42 = 1).
     /// (48 numbers: [44] how far a gas giant's fastest cloud band drifts in a
@@ -439,13 +454,20 @@ impl DrawStream {
     /// the ground a host casts its rays from it (a 32-bit eye near the ground
     /// is only to about 6e-8 radii, 10 cm on the Moon, and a headset's two eyes
     /// 6.4 cm apart came out 0 to 15 cm apart); the host takes |eye|² - 1 of
-    /// 0-2 in 64 bits. [119] unused. The light that changes with the eye, each
+    /// 0-2 in 64 bits. [119] the air lit after O'Neil (GPU Gems 2 ch. 16):
+    /// the sunlight's strength, 0 = the older glow; [123] its dust and haze
+    /// (Mie) against the Earth's, 1. The light that changes with the eye, each
     /// 0…1: [120] dust (Lommel-Seeliger against Lambert, and the opposition
     /// surge round the point opposite the sun), [121] the grains' glints (close
     /// by, small facets that shine towards the half way between the sun and the
     /// eye, each eye its own), [122] the sea's glint (the sun mirrored on the
-    /// picture's dark blue); [123] unused. The forms before it are zeros where
+    /// picture's dark blue). The forms before it are zeros where
     /// unused; a detail window has it too.)
+    /// (128 numbers, globe.rs `regolith`: [124] close over real ground, small
+    /// made-up pits and lumps in the shading, fixed to the place (counted from
+    /// the eye's 64 bits), finer as the eye comes nearer, 0..2; [125-127] 0.)
+    /// (132 numbers, a detail window close over real ground: [128-131] the window u0 v0 u1 v1 of one drawn
+    /// after it, which covers its part opaquely round the point under the eye: there this one is left out.)
     #[allow(clippy::too_many_arguments)]
     pub fn sphere_rings(&mut self, x: f64, y: f64, w: f64, h: f64, src: &str, lights: &str, heights: &str, rings: &str, params: &[f32]) {
         let s = self.string(src);
