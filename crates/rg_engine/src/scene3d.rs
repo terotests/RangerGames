@@ -939,6 +939,54 @@ fn puff_rings_of(v: V3, r: f64, focal: f64, w: f64, h: f64, near: f64, set: &[(f
     }).collect()
 }
 
+/// A puff on the GL path: its rim on the screen (x, y a corner), or None
+/// where the painter's rings are kept (behind the eye, off the screen, or a
+/// speck of under 3 pixels, which is one flat ring either way).
+fn puff_disc(v: V3, r: f64, focal: f64, w: f64, h: f64, near: f64) -> Option<Vec<f64>> {
+    if v[2] < near + r * 0.5 {
+        return None;
+    }
+    let pr = r / v[2] * focal;
+    let (cx, cy) = (w / 2.0 + v[0] / v[2] * focal, h / 2.0 - v[1] / v[2] * focal);
+    if pr < 3.0 || cx + pr < 0.0 || cy + pr < 0.0 || cx - pr > w || cy - pr > h {
+        return None;
+    }
+    let sides = (8.0 + pr / 5.0).clamp(8.0, 20.0) as usize;
+    let mut pts = Vec::with_capacity(sides * 2);
+    for i in 0..sides {
+        let t = i as f64 / sides as f64 * std::f64::consts::TAU;
+        pts.push(cx + t.cos() * pr);
+        pts.push(cy + t.sin() * pr);
+    }
+    Some(pts)
+}
+
+/// A soft puff's light across it, as a share of its colour: SOFT_MID[0] in the
+/// middle, SOFT_MID[2] at SOFT_MID[1] of the radius, nothing at the rim, straight
+/// between. As much light in all as PUFF_RINGS' four rings give, and about as
+/// bright in the middle (their 1.12), only without the rings' steps.
+const SOFT_MID: [f64; 3] = [1.22, 0.55, 0.75];
+
+/// The see-through triangles of a soft puff (scene `tris`): `rim` its corners
+/// round the middle (x, y, depth), `c` its colour times its alpha.
+fn soft_disc(tris: &mut Vec<f32>, rim: &[V3], c: V3) {
+    let n = rim.len();
+    if n < 3 {
+        return;
+    }
+    let mid = rim.iter().fold([0.0; 3], |m, p| add(m, *p));
+    let mid = mul(mid, 1.0 / n as f64);
+    let ring: Vec<V3> = rim.iter().map(|p| add(mid, mul(sub(*p, mid), SOFT_MID[1]))).collect();
+    let (ca, cb) = (mul(c, SOFT_MID[0]), mul(c, SOFT_MID[2]));
+    let mut put = |p: V3, k: V3| tris.extend_from_slice(&[p[0] as f32, p[1] as f32, p[2] as f32, k[0] as f32, k[1] as f32, k[2] as f32]);
+    for i in 0..n {
+        let j = (i + 1) % n;
+        put(mid, ca); put(ring[i], cb); put(ring[j], cb);
+        put(ring[i], cb); put(rim[i], [0.0; 3]); put(rim[j], [0.0; 3]);
+        put(ring[i], cb); put(rim[j], [0.0; 3]); put(ring[j], cb);
+    }
+}
+
 struct Light {
     id: String,
     kind: String,
@@ -2651,7 +2699,8 @@ impl Scene {
         // the out-of-focus objects' triangles, each with its blur (sigma in units)
         let mut soft: Vec<(f64, Vec<f32>)> = Vec::new();
         let scene_phong = phong;
-        let mut glow: Vec<(f64, Vec<V3>, V3)> = Vec::new();
+        // (far ones first; `true`: a soft puff, its corners the rim round its middle, see `soft_disc`)
+        let mut glow: Vec<(f64, Vec<V3>, V3, bool)> = Vec::new();
         // burst sparks: added triangles, a colour a corner (no order needed)
         let mut sparks: Vec<f32> = Vec::new();
         for (o, world) in self.objs.iter().zip(worlds.iter()) {
@@ -2676,12 +2725,23 @@ impl Scene {
                 let c = add(o.pos, [pf[0], pf[1], pf[2]]);
                 let v = to_view(c);
                 let rgb = self.fogged_at(mul(o.color, pf[5]), c);
+                let dz = d(v[2]) + 2.0;
+                if !o.dust {
+                    // one disc whose light fades from the middle to the rim: each pixel
+                    // painted once where the painter's four rings paint it two times
+                    // over on the average (smoke filling a VR eye at lift-off)
+                    if let Some(pts) = puff_disc(v, pf[3], focal, cx * 2.0, cy * 2.0, near) {
+                        let a = (pf[4] * o.opacity).clamp(0.0, 1.0);
+                        let corners: Vec<V3> = pts.chunks_exact(2).map(|p| [p[0], p[1], dz]).collect();
+                        glow.push((v[2], corners, mul(rgb, a), true));
+                        continue;
+                    }
+                }
                 let rings = if o.dust { dust_rings(v, pf, focal, cx * 2.0, cy * 2.0, near) } else { puff_rings(v, pf[3], focal, cx * 2.0, cy * 2.0, near) };
                 for (pts, k) in rings {
                     let a = (pf[4] * k * o.opacity).clamp(0.0, 1.0);
-                    let dz = d(v[2]) + 2.0;
                     let corners: Vec<V3> = pts.chunks_exact(2).map(|p| [p[0], p[1], dz]).collect();
-                    glow.push((v[2], corners, mul(rgb, a)));
+                    glow.push((v[2], corners, mul(rgb, a), false));
                 }
             }
             // burst particles: see-through quads, added like the puffs (glow: render_splats)
@@ -3046,7 +3106,7 @@ impl Scene {
                     // so that everything else, a JSX world too, is drawn over its light)
                     let back = o.layer < 0;
                     let dd: Vec<V3> = pts.iter().map(|p| [p[0], p[1], if back { 2.9999 } else { d(p[2]) + 2.0 }]).collect();
-                    glow.push((if back { z + 1e12 } else { z }, dd, [c[0] * k, c[1] * k, c[2] * k]));
+                    glow.push((if back { z + 1e12 } else { z }, dd, [c[0] * k, c[1] * k, c[2] * k], false));
                 } else {
                     fan(&mut tris, &pts, &d, c);
                 }
@@ -3059,8 +3119,12 @@ impl Scene {
         glow.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         let t0 = tris.len();
         let mut back = 0;
-        for (z, pts, c) in glow.iter() {
-            fan(&mut tris, pts, &|z| z, *c);
+        for (z, pts, c, disc) in glow.iter() {
+            if *disc {
+                soft_disc(&mut tris, pts, *c);
+            } else {
+                fan(&mut tris, pts, &|z| z, *c);
+            }
             if *z >= 1e11 {
                 back = tris.len() - t0;
             }
@@ -3476,6 +3540,42 @@ mod mesh_tests {
         sc.unified = false;
         sc.render(&mut DrawStream::new(), 400.0, 400.0);
         assert!(sc.ptris.is_empty() && sc.tris.len() == 36);
+    }
+
+    #[test]
+    fn a_puff_on_gl_is_one_soft_disc_with_the_rings_light() {
+        let mut sc = Scene::new();
+        sc.command("camera", &rg_core::json::parse(r#"{ "x": 0, "y": 0, "z": 10, "lookAt": [0, 0, 0] }"#));
+        sc.command("add", &rg_core::json::parse(r##"{ "id": "smoke", "shape": "puffs", "color": "#ffffff" }"##));
+        sc.command("set", &rg_core::json::parse(r#"{ "id": "smoke", "puffs": [0, 0, 0, 2, 0.5, 1] }"#));
+        sc.gl = true;
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        let t = &sc.tris;
+        // (area and light of a triangle list: light = the colour's red summed over its pixels)
+        let sums = |t: &[f32]| {
+            let (mut area, mut light) = (0.0f64, 0.0f64);
+            for c in t.chunks_exact(18) {
+                let a = (((c[6] - c[0]) * (c[13] - c[1]) - (c[12] - c[0]) * (c[7] - c[1])) as f64 / 2.0).abs();
+                area += a;
+                light += a * (c[3] + c[9] + c[15]) as f64 / 3.0;
+            }
+            (area, light)
+        };
+        let (area, light) = sums(t);
+        // the rings the painter draws for it: four discs, each its alpha share
+        // (its radius on the screen: the rim's farthest corner from the middle of 400 x 400)
+        let pr = t.chunks_exact(6).fold(0.0f64, |m, c| m.max((((c[0] - 200.0).powi(2) + (c[1] - 200.0).powi(2)) as f64).sqrt()));
+        assert!(pr > 10.0, "{}", pr);
+        let rings_area: f64 = PUFF_RINGS.iter().map(|(k, _)| std::f64::consts::PI * (pr * k).powi(2)).sum();
+        let rings_light: f64 = PUFF_RINGS.iter().map(|(k, a)| std::f64::consts::PI * (pr * k).powi(2) * a * 0.5).sum();
+        let disc = std::f64::consts::PI * pr * pr;
+        assert!(area < disc * 1.01 && area > disc * 0.9, "{} {}", area, disc);
+        assert!(area < rings_area * 0.55, "{} {}", area, rings_area);
+        assert!((light / rings_light - 1.0).abs() < 0.08, "{} {}", light, rings_light);
+        // brightest in the middle, nothing at the rim
+        let peak = t.chunks_exact(6).fold(0.0f32, |m, c| m.max(c[3]));
+        assert!((peak - 0.61).abs() < 0.01, "{}", peak);
+        assert!(t.chunks_exact(6).any(|c| c[3] == 0.0));
     }
 
     #[test]

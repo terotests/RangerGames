@@ -341,6 +341,24 @@ mod api {
         let a = [super::DEPTH_STENCIL_ATTACHMENT];
         unsafe { glInvalidateFramebuffer(super::FRAMEBUFFER, 1, a.as_ptr()) }
     }
+    /// the bound framebuffer's colour and/or depth+stencil need not be kept:
+    /// what comes next paints all of it over (or never reads it again), so a
+    /// tiled GPU neither loads them into its tiles nor writes them back out
+    pub fn invalidate(color: bool, depth: bool) {
+        let mut a = [0u32; 2];
+        let mut n = 0;
+        if color {
+            a[n] = super::COLOR_ATTACHMENT0;
+            n += 1;
+        }
+        if depth {
+            a[n] = super::DEPTH_STENCIL_ATTACHMENT;
+            n += 1;
+        }
+        if n > 0 {
+            unsafe { glInvalidateFramebuffer(super::FRAMEBUFFER, n as i32, a.as_ptr()) }
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -476,6 +494,8 @@ mod api {
     pub fn create_depth_stencil(w: i32, h: i32) -> u32 { unsafe { sys::create_depth_stencil(w, h) } }
     pub fn delete_renderbuffer(r: u32) { unsafe { sys::delete_renderbuffer(r) } }
     pub fn framebuffer_ok() -> bool { unsafe { sys::framebuffer_ok() != 0 } }
+    /// (WebGL: the browser's own business)
+    pub fn invalidate(_color: bool, _depth: bool) {}
 }
 
 /// No GL here (tests, a desktop cargo check): every call does nothing.
@@ -543,6 +563,7 @@ mod api {
     pub fn delete_renderbuffer(r: u32) {}
     pub fn attach_depth_stencil(r: u32) {}
     pub fn framebuffer_ok() -> bool { true }
+    pub fn invalidate(color: bool, depth: bool) {}
 }
 
 pub use api::*;
