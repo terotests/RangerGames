@@ -80,6 +80,9 @@ mod sys {
         pub fn glUniform4f(l: i32, a: f32, b: f32, c: f32, d: f32);
         pub fn glUniform2f(l: i32, a: f32, b: f32);
         pub fn glUniform3f(l: i32, a: f32, b: f32, c: f32);
+        pub fn glUniform4fv(l: i32, n: i32, v: *const f32);
+        pub fn glDeleteBuffers(n: i32, b: *const u32);
+        pub fn glDeleteVertexArrays(n: i32, a: *const u32);
         pub fn glGenBuffers(n: i32, out: *mut u32);
         pub fn glBindBuffer(t: u32, b: u32);
         pub fn glBufferData(t: u32, size: isize, data: *const u8, usage: u32);
@@ -198,6 +201,10 @@ mod api {
         unsafe { glGenBuffers(1, &mut b) };
         b
     }
+    /// a vec4 array uniform from its numbers (4 each)
+    pub fn uniform4fv(l: i32, v: &[f32]) { unsafe { glUniform4fv(l, (v.len() / 4) as i32, v.as_ptr()) } }
+    pub fn delete_buffer(b: u32) { unsafe { glDeleteBuffers(1, &b) } }
+    pub fn delete_vertex_array(a: u32) { unsafe { glDeleteVertexArrays(1, &a) } }
     pub fn bind_buffer(t: u32, b: u32) { unsafe { glBindBuffer(t, b) } }
     pub fn buffer_data(t: u32, data: &[u8], usage: u32) { unsafe { glBufferData(t, data.len() as isize, data.as_ptr(), usage) } }
     pub fn create_vertex_array() -> u32 {
@@ -365,6 +372,9 @@ mod sys {
         pub fn uniform1f(l: i32, v: f32);
         pub fn uniform4f(l: i32, a: f32, b: f32, c: f32, d: f32);
         pub fn uniformn(l: i32, n: u32, a: f32, b: f32, c: f32, d: f32);
+        pub fn uniform4fv(l: i32, p: *const f32, n: usize);
+        pub fn delete_buffer(b: u32);
+        pub fn delete_vertex_array(a: u32);
         pub fn create_buffer() -> u32;
         pub fn bind_buffer(t: u32, b: u32);
         pub fn buffer_data(t: u32, p: *const u8, n: usize, usage: u32);
@@ -436,6 +446,9 @@ mod api {
         }
     }
     pub fn create_buffer() -> u32 { unsafe { sys::create_buffer() } }
+    pub fn uniform4fv(l: i32, v: &[f32]) { unsafe { sys::uniform4fv(l, v.as_ptr(), v.len() / 4 * 4) } }
+    pub fn delete_buffer(b: u32) { unsafe { sys::delete_buffer(b) } }
+    pub fn delete_vertex_array(a: u32) { unsafe { sys::delete_vertex_array(a) } }
     pub fn bind_buffer(t: u32, b: u32) { unsafe { sys::bind_buffer(t, b) } }
     pub fn buffer_data(t: u32, data: &[u8], usage: u32) { unsafe { sys::buffer_data(t, data.as_ptr(), data.len(), usage) } }
     pub fn create_vertex_array() -> u32 { unsafe { sys::create_vertex_array() } }
@@ -505,6 +518,9 @@ mod api {
     pub fn uniform4f(l: i32, a: f32, b: f32, c: f32, d: f32) {}
     pub fn uniformn(l: i32, v: &[f32]) {}
     pub fn create_buffer() -> u32 { 1 }
+    pub fn uniform4fv(l: i32, v: &[f32]) {}
+    pub fn delete_buffer(b: u32) {}
+    pub fn delete_vertex_array(a: u32) {}
     pub fn bind_buffer(t: u32, b: u32) {}
     pub fn buffer_data(t: u32, data: &[u8], usage: u32) {}
     pub fn create_vertex_array() -> u32 { 1 }

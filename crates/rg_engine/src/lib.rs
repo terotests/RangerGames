@@ -345,6 +345,9 @@ pub struct Engine {
     /// the host paints the whole stream with GL (crates/rg_gl): 3D always as
     /// triangles, placed in the stream by layer commands (kind 9)
     pub gl_all: bool,
+    /// meshes drawn on the GPU where the host can (rg_gl: `scene.gdraws`); off
+    /// draws them face by face on the CPU as before (for comparing)
+    pub gpu_meshes: bool,
     /// the host can paint either way, GL or Canvas (rg.paints; the phone):
     /// the choice is setting "paint", read by the host
     pub paints: bool,
@@ -417,6 +420,7 @@ impl Engine {
             scene: scene3d::Scene::new(),
             gl3d: false,
             gl_all: false,
+            gpu_meshes: true,
             paints: false,
             fade_in: 0.0,
             textures: false,
@@ -1491,6 +1495,7 @@ impl Engine {
                 self.scene.mesh_ok = self.gl3d && (self.gl_all || self.meshes) && !stereo;
                 // (out-of-focus objects: a host that paints everything with GL, rg_gl)
                 self.scene.blur_ok = self.gl3d && self.gl_all && !stereo;
+                self.scene.gpu_ok = self.gl3d && self.gl_all && !stereo && self.gpu_meshes;
                 let eyes = stereo || self.xr.immersive();
                 self.scene.eyes_only = eyes;
                 self.world.borrow_mut().eyes_only = eyes;

@@ -407,7 +407,10 @@ mod quest {
                 .collect();
             let input = format!(r#"{{"views":[{}],"head":{},"hands":{}}}"#, vs.join(","), head, self.hands_json(t));
             // the game's frame, as Engine.frame does it, the buzzes taken out
+            // meshes on the GPU unless `adb shell setprop debug.rg.gpumesh 0` (to compare)
+            let gpu_meshes = prop_int(b"debug.rg.gpumesh\0", 1) != 0;
             let mut cmds = with(|e| {
+                e.gpu_meshes = gpu_meshes;
                 e.xr_input(&input);
                 let _ = e.frame(dt);
                 e.take_host_commands()
@@ -461,6 +464,7 @@ mod quest {
                         GL.with(|gl| {
                             let mut gl = gl.borrow_mut();
                             gl.meshes.set(&e.scene.mtris, &e.scene.mbatches, &e.scene.menv);
+                            gl.meshes.set_gpu(&e.scene.gdraws, &e.scene.genv);
                             gl.blur.set(&e.scene.btris, &e.scene.blurs);
                             gl.render_eye(fbo, [0, 0, w, h], (uw as f32, uh as f32), &e.scene.tris, e.xr_panel.as_deref(), &e.xr_over, [0.0, 0.0, 0.0, 1.0], stream)
                         });
