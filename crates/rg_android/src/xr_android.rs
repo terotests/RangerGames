@@ -540,16 +540,17 @@ mod quest {
                     let mut host = JniGlHost { env: &mut *env, strings: None };
                     with_ref(|e| {
                         let (uw, uh) = e.xr_eye_size(i);
-                        let stream = e.xr_eye_view(w).map(|v| rg_gl::EyeStream {
-                            host: &mut host,
-                            nums: &e.xr_draw.nums,
-                            strings: &e.xr_draw.strings,
-                            view: rg_gl::View { scale: v[0], x: v[1], y: v[2], w: v[3], h: v[4], density: 1.0, width: w, height: h },
-                        });
                         GL.with(|gl| {
                             let mut gl = gl.borrow_mut();
                             gl.meshes.set(&e.scene.mtris, &e.scene.mbatches, &e.scene.menv);
                             gl.meshes.set_gpu(&e.scene.mgpu);
+                            gl.upload_mesh_pictures(&mut host);
+                            let stream = e.xr_eye_view(w).map(|v| rg_gl::EyeStream {
+                                host: &mut host,
+                                nums: &e.xr_draw.nums,
+                                strings: &e.xr_draw.strings,
+                                view: rg_gl::View { scale: v[0], x: v[1], y: v[2], w: v[3], h: v[4], density: 1.0, width: w, height: h },
+                            });
                             gl.blur.set(&e.scene.btris, &e.scene.blurs);
                             gl.clouds.set(&e.scene.cloudv);
                             gl.render_eye(fbo, [0, 0, w, h], (uw as f32, uh as f32), &e.scene.tris, e.xr_panel.as_deref(), &e.xr_over, [0.0, 0.0, 0.0, 1.0], stream)
