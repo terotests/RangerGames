@@ -26,7 +26,7 @@ let t = 0;
 let modeClock = 0;
 let P = { x: 160, y: 500, vx: 0, vy: 0, face: 1, squash: 0 };
 let cam = 0;
-let top = 0;            // the highest platform made so far
+let topY = 0;            // the highest platform made so far
 let plats: Platform[] = [];
 let puffs: Puff[] = [];
 let carrots = 0;
@@ -64,7 +64,7 @@ function reset() {
   const first = makePlatform(20, height - 60, "cloud");
   first.w = width - 40;
   plats.push(first);
-  top = height - 60;
+  topY = height - 60;
   fill();
 }
 
@@ -74,24 +74,24 @@ function makePlatform(x: number, y: number, kind: Kind): Platform {
 
 // clouds up to a screen above the camera; harder the higher it goes
 function fill() {
-  while (top > cam - height) {
+  while (topY > cam - height) {
     // the first ~2000 px are plain clouds; tricky ones come slowly after that
-    const level = Math.max(0, Math.min(1, (-top - 2000) / 25000));
+    const level = Math.max(0, Math.min(1, (-topY - 2000) / 25000));
     const gap = 52 + rg.random() * (30 + level * 45);
-    top -= gap;
+    topY -= gap;
     const r = rg.random();
     let kind: Kind = "cloud";
-    if (-top < 1200) kind = r < 0.12 ? "spring" : "cloud";
+    if (-topY < 1200) kind = r < 0.12 ? "spring" : "cloud";
     else if (r < 0.06 + level * 0.12) kind = "move";
     else if (r < 0.10 + level * 0.18) kind = "crumble";
     else if (r < 0.18 + level * 0.18) kind = "spring";
-    const p = makePlatform(8 + rg.random() * (width - PW - 16), top, kind);
+    const p = makePlatform(8 + rg.random() * (width - PW - 16), topY, kind);
     p.carrot = kind !== "crumble" && rg.random() < 0.28;
     plats.push(p);
     // a crumbling cloud never stands alone: there is a safe one near it
     if (kind === "crumble") {
-      top -= 30;
-      plats.push(makePlatform(8 + rg.random() * (width - PW - 16), top, "cloud"));
+      topY -= 30;
+      plats.push(makePlatform(8 + rg.random() * (width - PW - 16), topY, "cloud"));
     }
   }
 }
