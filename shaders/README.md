@@ -103,6 +103,39 @@ runs on the textured globes (web, phone, Quest), in detail windows and the
 phone's mesh close by too; the globe's own function names (`ground`, `ring`,
 `lonlat`, ...) are taken.
 
+A surface shader may also light the sky round the ball (an aurora, airglow):
+it says `#define RG_SKY` and has `vec3 sky(Sky s)`, the light added along a
+pixel's ray, over the ground and past the rim alike (added: it hides nothing
+behind it; drawn after the air and the city lights). `Sky`: `eye` where the
+ray starts and `d` its way (unit), both in the planet's own frame with the
+radius 1; `far` how far along it the ground is (the ray ends there), below 0
+when it passes the ball; `sun`; `t` the planet's `flowTime`; `px` a pixel's
+angle in radians. The planet's `sky` option says how far above the ball the
+light reaches, in radii (the box drawn takes it in); inside that height the
+hook runs on every pixel of the screen, so it should return early where it
+has nothing.
+
+```ts
+rg.shader("glow", { src: "shaders/glow.glsl", kind: "surface" });
+rg.three("planet", { id: "earth", sky: 0.05, material: { shader: "glow", u: { gain: 1 } } });
+```
+
+```glsl
+#define RG_SKY
+uniform float u_gain;
+vec3 surface(Surface s) { return s.col; }
+// a green shell 100 km thick, 100 km up: the ray's length in it
+vec3 sky(Sky s) {
+  float b = dot(s.eye, s.d), q2 = dot(s.eye, s.eye) - b * b;
+  float k1 = 1.032 * 1.032 - q2, k0 = 1.016 * 1.016 - q2;
+  if (k1 <= 0.0) return vec3(0.0);
+  float end = s.far >= 0.0 ? s.far : 1e9;
+  float l = max(min(-b + sqrt(k1), end) - max(-b - sqrt(k1), 0.0), 0.0);
+  if (k0 > 0.0) l -= max(min(-b + sqrt(k0), end) - max(-b - sqrt(k0), 0.0), 0.0);
+  return vec3(0.2, 1.0, 0.4) * l * u_gain;
+}
+```
+
 ```ts
 rg.shader("lava", { src: "shaders/lava.glsl", kind: "surface" });
 rg.three("planet", { id: "m", texture: "img/mars.jpg", flowTime: t,
