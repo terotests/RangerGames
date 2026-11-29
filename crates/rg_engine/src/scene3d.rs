@@ -1116,22 +1116,31 @@ const DUST_LUMPS: usize = 5;
 /// a cloud of dust that breaks up and turns (Tero: Chicxulub's debris).
 /// pf: x y z r alpha bright seed age; v: the centre in view space.
 fn dust_rings(v: V3, pf: &[f64], focal: f64, w: f64, h: f64, near: f64) -> Vec<(Vec<f64>, f64)> {
-    let (r, seed, age) = (pf[3], pf[6], pf[7].clamp(0.0, 1.0));
     let mut out = Vec::new();
-    let spin = 1.0 + 2.5 * seed.fract();
-    for j in 0..DUST_LUMPS {
-        let hj = ((seed * 7.31 + j as f64 * 3.17).sin() * 43758.5453).fract().abs();
-        let th = seed * std::f64::consts::TAU + j as f64 * std::f64::consts::TAU / DUST_LUMPS as f64 + age * spin * std::f64::consts::TAU;
-        let d = r * (0.18 + 0.75 * age) * (0.6 + 0.6 * hj);
-        let lr = r * (0.62 - 0.3 * age) * (0.75 + 0.5 * hj);
-        let c = [v[0] + th.cos() * d, v[1] + th.sin() * d, v[2]];
-        let fade = (1.0 - 0.55 * age) * (0.7 + 0.3 * hj);
+    for (c, lr, fade) in dust_lumps(v, pf) {
         for (pts, k) in puff_rings_of(c, lr, focal, w, h, near, &DUST_RINGS) {
             out.push((pts, k * fade));
         }
     }
     out
 }
+
+/// The lumps of a "dust" puff: (centre in view space, radius, how much of its alpha).
+fn dust_lumps(v: V3, pf: &[f64]) -> Vec<(V3, f64, f64)> {
+    let (r, seed, age) = (pf[3], pf[6], pf[7].clamp(0.0, 1.0));
+    let spin = 1.0 + 2.5 * seed.fract();
+    (0..DUST_LUMPS).map(|j| {
+        let hj = ((seed * 7.31 + j as f64 * 3.17).sin() * 43758.5453).fract().abs();
+        let th = seed * std::f64::consts::TAU + j as f64 * std::f64::consts::TAU / DUST_LUMPS as f64 + age * spin * std::f64::consts::TAU;
+        let d = r * (0.18 + 0.75 * age) * (0.6 + 0.6 * hj);
+        let lr = r * (0.62 - 0.3 * age) * (0.75 + 0.5 * hj);
+        ([v[0] + th.cos() * d, v[1] + th.sin() * d, v[2]], lr, (1.0 - 0.55 * age) * (0.7 + 0.3 * hj))
+    }).collect()
+}
+
+/// A soft disc's alpha for a dust lump's: as much light in all as DUST_RINGS'
+/// two rings give (0.58 of the alpha on the average; a soft disc gives 0.51).
+const DUST_SOFT: f64 = 1.14;
 
 fn puff_rings_of(v: V3, r: f64, focal: f64, w: f64, h: f64, near: f64, set: &[(f64, f64)]) -> Vec<(Vec<f64>, f64)> {
     if v[2] < near + r * 0.5 {
@@ -1167,7 +1176,7 @@ fn puff_disc(v: V3, r: f64, focal: f64, w: f64, h: f64, near: f64) -> Option<Vec
     if pr < 3.0 || cx + pr < 0.0 || cy + pr < 0.0 || cx - pr > w || cy - pr > h {
         return None;
     }
-    let sides = (8.0 + pr / 5.0).clamp(8.0, 20.0) as usize;
+    let sides = (8.0 + pr / 5.0).clamp(8.0, 32.0) as usize;
     let mut pts = Vec::with_capacity(sides * 2);
     for i in 0..sides {
         let t = i as f64 / sides as f64 * std::f64::consts::TAU;
@@ -3114,8 +3123,25 @@ impl Scene {
                         continue;
                     }
                 }
-                let rings = if o.dust { dust_rings(v, pf, focal, cx * 2.0, cy * 2.0, near) } else { puff_rings(v, pf[3], focal, cx * 2.0, cy * 2.0, near) };
-                for (pts, k) in rings {
+                if o.dust {
+                    // each lump a soft disc: the rings' steps and corners showed on a
+                    // veil thousands of km wide (Tero, Chicxulub from far in VR)
+                    for (c, lr, fade) in dust_lumps(v, pf) {
+                        if let Some(pts) = puff_disc(c, lr, focal, cx * 2.0, cy * 2.0, near) {
+                            let a = (pf[4] * fade * DUST_SOFT * o.opacity).clamp(0.0, 1.0);
+                            let corners: Vec<V3> = pts.chunks_exact(2).map(|p| [p[0], p[1], dz]).collect();
+                            glow.push((v[2], corners, mul(rgb, a), true));
+                        } else {
+                            for (pts, k) in puff_rings_of(c, lr, focal, cx * 2.0, cy * 2.0, near, &DUST_RINGS) {
+                                let a = (pf[4] * k * fade * o.opacity).clamp(0.0, 1.0);
+                                let corners: Vec<V3> = pts.chunks_exact(2).map(|p| [p[0], p[1], dz]).collect();
+                                glow.push((v[2], corners, mul(rgb, a), false));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                for (pts, k) in puff_rings(v, pf[3], focal, cx * 2.0, cy * 2.0, near) {
                     let a = (pf[4] * k * o.opacity).clamp(0.0, 1.0);
                     let corners: Vec<V3> = pts.chunks_exact(2).map(|p| [p[0], p[1], dz]).collect();
                     glow.push((v[2], corners, mul(rgb, a), false));
