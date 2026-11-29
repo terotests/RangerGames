@@ -31,6 +31,9 @@
 //!                                // the glow: airColor is the Rayleigh colour (the Earth's blue,
 //!                                // Mars' red-brown), mie the dust and haze against the Earth's (1);
 //!                                // gain the sunlight's strength (1)
+//!   sky,                         // with a texture and a game's surface shader that has a sky()
+//!                                // (shaders/README.md): how far above the ball its light reaches,
+//!                                // in radii (0.075 is ~480 km on the Earth: an aurora)
 //!   lights, lightsGain,          // with a texture: a picture of city lights read on the night side
 //!   relief,                      // with a texture: its brightness read as height tilts the
 //!                                // ground for the sun, so hills and craters get shadows
@@ -281,6 +284,8 @@ pub struct Globe {
     pub terrain_ok: bool,
     /// glowing air round a textured ball: its height in radii and colour
     air: f64,
+    /// how far above the ball a game shader's sky() draws, in radii (the box takes it in)
+    sky: f64,
     /// the air lit after O'Neil: the sunlight's strength (0: the older glow) and the dust (Mie, the Earth = 1)
     scatter: f64,
     scatter_mie: f64,
@@ -437,6 +442,7 @@ impl Globe {
             terrain_ok: false,
             drawn: 0,
             air: 0.0,
+            sky: 0.0,
             scatter: 0.0,
             scatter_mie: 1.0,
             rings: String::new(),
@@ -518,6 +524,7 @@ impl Globe {
             self.texture = t;
         }
         self.air = a.get("air").as_num(self.air).clamp(0.0, 0.5);
+        self.sky = a.get("sky").as_num(self.sky).clamp(0.0, 0.5);
         match a.get("scatter") {
             Json::Bool(b) => self.scatter = if b { 1.0 } else { 0.0 },
             Json::Num(g) => self.scatter = g.clamp(0.0, 20.0),
@@ -1259,15 +1266,17 @@ impl Globe {
         let mut whole = false;
         // the air round the ball is drawn in the same box: the horizon of the
         // bigger ball (or the ball's own when the eye is inside the air)
-        let ka = 1.0 + self.air;
+        // (and a game shader's sky(), which may reach higher than the air)
+        let reach = self.air.max(self.sky);
+        let ka = 1.0 + reach;
         let dist = dot(to_eye, to_eye).sqrt();
-        let air_cap = if self.air > 0.0 && dist > place.radius * ka * 1.001 {
+        let air_cap = if reach > 0.0 && dist > place.radius * ka * 1.001 {
             let e1 = place.local([to_eye[0] / dist, to_eye[1] / dist, to_eye[2] / dist]);
             Some(Cap::new(e1, place.radius * ka / dist))
         } else {
             None
         };
-        if self.air > 0.0 && air_cap.is_none() {
+        if reach > 0.0 && air_cap.is_none() {
             whole = true;
         }
         // close over real ground: mountains can stand above the smooth ball's
@@ -2462,6 +2471,21 @@ mod tests {
         // the box takes in the air: wider than the disc alone
         let half = 300.0 * (2.0f64 / 6.0).asin().tan();
         assert!((n[3] as f64) > 2.0 * half + 10.0, "{:?}", &n[1..5]);
+    }
+
+    #[test]
+    fn the_box_takes_in_a_game_shaders_sky() {
+        let width = |extra: &str| -> f32 {
+            let mut g = Globe::new();
+            g.command(&rg_core::json::parse(&format!(r##"{{"texture":"img/earth.jpg","grid":false,"border":false,"air":0.02{}}}"##, extra)));
+            g.texture_in("/games/x");
+            let place = Place3 { centre: [0.0; 3], radius: 2.0, axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] };
+            let mut out = DrawStream::new();
+            g.render_3d(&mut out, &cam_at([6.0, 0.0, 0.0], [-1.0, 0.0, 0.0]), &place, Some([10.0, 0.0, 0.0]), false, true);
+            out.nums[3]
+        };
+        // sky 0.2 radii: the box as wide as with air that high, wider than with the thin air alone
+        assert!(width(r#","sky":0.2"#) > width("") + 20.0);
     }
 
     #[test]
