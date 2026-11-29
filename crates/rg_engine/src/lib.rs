@@ -773,6 +773,8 @@ impl Engine {
         // host tells the new game what it can do and which links are up
         // ({type: "info"}), and the game says to them where it is
         self.commands.push(HostCommand { kind: "net".into(), name: "info".into(), args: Json::Null });
+        // rg.remote: the last game's page server stops (the next game may serve its own)
+        self.commands.push(HostCommand { kind: "remote".into(), name: "stop".into(), args: Json::Null });
         // the last game's VR: the next game starts flat (a headset app keeps its panel)
         self.xr_leave();
         self.xr.events.clear();
