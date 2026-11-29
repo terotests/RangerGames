@@ -1,0 +1,1 @@
+{ "name": "Moottoridemo", "description": "RangerGames 3D engine features on WebGL: shadows, normal maps, GPU particles, instancing", "icon": "🧪", "color": "#2b4a6f", "players": "1", "width": 0, "screens": ["mobile", "tablet", "desktop"], "speech": false }
