@@ -37,7 +37,12 @@
     var wantGl = params.get("gl") === "1" || (params.get("gl") !== "0" && (params.get("xr") === "1" || /OculusBrowser|Quest/.test(navigator.userAgent || "")));
     this.glhost = wantGl && global.RgGlHost && opts.canvasGl ? new RgGlHost(opts.canvasGl, this) : null;
     if (this.glhost && !this.glhost.ok) this.glhost = null;
-    this.gl3d = !this.glhost && global.RgGl3D && opts.canvasGl ? new RgGl3D(opts.canvasGl) : null;
+    this.gl3d = !this.glhost && global.RgGl3D && opts.canvasGl ? new RgGl3D(opts.canvasGl, function (src) {
+      // a mesh's picture (rg.three texture): the loaded image, else start loading it
+      var img = self.images.get(src);
+      if (!img && !self.imageState[src]) self.image(src);
+      return img || null;
+    }) : null;
     this.net = global.RgNet ? new RgNet(function (ev) { self.sendSensor("net", ev); }) : null;
     this.remote = global.RgRemote ? new RgRemote(function (ev) { self.sendSensor("remote", ev); }, function (p) { return self.readFile(p); }) : null;
     // rg.xr "vr": a WebXR session (xr.js)
@@ -776,7 +781,7 @@
         var nb = x.rg_mbatches(), lines = this.text(x.rg_result_ptr(), x.rg_result_len()).split("\n"), batches = [];
         for (var bi = 0; bi < nb; bi++) {
           var f = lines[bi].split("\t");
-          batches.push([f[0], f[1], +f[2], +f[3]]);
+          batches.push([f[0], f[1], +f[2], +f[3], f[4] || ""]);
         }
         meshes = { tris: new Float32Array(x.memory.buffer, x.rg_mtris_ptr() >>> 0, x.rg_mtris_len()), env: new Float32Array(x.memory.buffer, x.rg_menv_ptr() >>> 0, x.rg_menv_len()), batches: batches };
       }
