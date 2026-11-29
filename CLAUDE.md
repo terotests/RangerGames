@@ -15,3 +15,4 @@
 - Teron Macilta ei pushata, koska se avaa Keychain-kyselyn. Tero pushaa itse.
 - Puhelimeen asennetaan aina täysi build, jossa ovat kaikki pelit (`scripts/build-android.sh`), ei koskaan suodatettua testiversiota.
 - Moottorin 3D-ydin ja yhteinen ydin (`rg_core`, `rg_shader` + `shaders/`, `rg_gl`, `rg_three`, `rg3d`: scene3d, fiber, glTF, pallot, partikkelit, pilvet, XR …) ovat repossa [terotests/Ranger3D](https://github.com/terotests/Ranger3D) (2026-11-29 alkaen). Muutokset niihin tehdään PR:nä Ranger3D:hen, ja sitten RangerGamesin `scripts/setup.sh`:n `R3D_REV` nostetaan. Paikallisesti voi työskennellä molemmissa: `RANGER3D_DIR=../Ranger3D scripts/setup.sh`.
+- Pelin kehityksessä käytä `rg`-CLI:tä (`AGENTS.md`, `docs/cli.md`): muutos → `rg check` → `rg shot` → katso PNG. Se piirtää oikean GL-ruudun alle sekunnissa, joten APK-buildia tai selainta ei tarvita jokaiseen kokeiluun.
