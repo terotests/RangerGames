@@ -11,6 +11,7 @@
 //! decodes pictures, writes text runs and draws globes.
 
 pub mod atlas;
+pub mod blur;
 pub mod gl;
 pub mod meshes;
 pub mod shaders;
@@ -236,6 +237,9 @@ pub struct Renderer {
     /// scene3d.rs `mtris`, `mbatches`, `menv`) before `render` or `render_eye`;
     /// drawn with the scene's triangles, before them
     pub meshes: meshes::Meshes,
+    /// out-of-focus objects: the host sets them (rg_engine scene3d.rs `btris`,
+    /// `blurs`) before `render` or `render_eye`; laid over the scene's solid triangles
+    pub blur: blur::Blur,
 }
 
 impl Default for Renderer {
@@ -334,6 +338,7 @@ impl Renderer {
             panel_vao: 0,
             panel_vbo: 0,
             meshes: meshes::Meshes::default(),
+            blur: blur::Blur::default(),
         }
     }
 
@@ -668,7 +673,7 @@ impl Renderer {
             if k == LAYER3D {
                 let (t0, t1) = (x.max(0.0) as usize / 6, (y.max(0.0) as usize / 6).min(tris.len() / 6));
                 let phong = w > 0.0 && self.phong != 0 && ptris.len() >= 18 * 3;
-                if t1 > t0 || phong {
+                if t1 > t0 || phong || h > 0.0 {
                     self.steps.push(Step::Tris { first: t0 as i32, count: t1.saturating_sub(t0) as i32, phong, clip });
                 }
                 continue;
@@ -1013,6 +1018,17 @@ impl Renderer {
         let (wpx, hpx) = (v.width.max(1) as f32, v.height.max(1) as f32);
         let xf = [2.0 * s / wpx, -2.0 * s / hpx, 2.0 * v.x * v.density / wpx - 1.0, 1.0 - 2.0 * v.y * v.density / hpx];
 
+        let has_tris = self.steps.iter().any(|s| matches!(s, Step::Tris { .. }));
+        // the out-of-focus objects' pictures, before the frame's framebuffer is taken
+        if has_tris {
+            let mut err = String::new();
+            self.calls += self.blur.prepare(self.tris_prog, self.tris_xf, xf, v.width, v.height, &mut err);
+            if !err.is_empty() {
+                self.error = err;
+            }
+        } else {
+            self.blur.clear();
+        }
         gl::bind_framebuffer(self.fbo);
         self.set_viewport(v);
         match self.port {
@@ -1039,7 +1055,6 @@ impl Renderer {
         gl::bind_buffer(gl::ELEMENT_ARRAY_BUFFER, self.ibo);
         let ib = unsafe { std::slice::from_raw_parts(self.idx.as_ptr() as *const u8, self.idx.len() * 4) };
         gl::buffer_data(gl::ELEMENT_ARRAY_BUFFER, ib, gl::STREAM_DRAW);
-        let has_tris = self.steps.iter().any(|s| matches!(s, Step::Tris { .. }));
         if self.steps.iter().any(|s| matches!(s, Step::Tris { phong: true, .. })) {
             gl::bind_vertex_array(self.phong_vao);
             gl::bind_buffer(gl::ARRAY_BUFFER, self.phong_vbo);
@@ -1146,12 +1161,22 @@ impl Renderer {
                         gl::draw_arrays(gl::TRIANGLES, 0, (ptris.len() / 54 * 3) as i32);
                         self.calls += 1;
                     }
-                    if *count > 0 {
-                        gl::use_program(self.tris_prog);
-                        gl::uniform4f(self.tris_xf, xf[0], xf[1], xf[2], xf[3]);
-                        gl::bind_vertex_array(self.tris_vao);
-                        gl::draw_arrays(gl::TRIANGLES, *first, *count);
-                        self.calls += 1;
+                    // the out-of-focus levels go over the scene's solid triangles,
+                    // before its see-through ones (`at`: where those start)
+                    let end = *first + *count;
+                    let at = if self.blur.pending() { (self.blur.at() as i32).clamp(*first, end) } else { end };
+                    for (from, to) in [(*first, at), (at, end)] {
+                        if to > from {
+                            gl::use_program(self.tris_prog);
+                            gl::uniform4f(self.tris_xf, xf[0], xf[1], xf[2], xf[3]);
+                            gl::bind_vertex_array(self.tris_vao);
+                            gl::draw_arrays(gl::TRIANGLES, from, to - from);
+                            self.calls += 1;
+                        }
+                        if self.blur.pending() {
+                            self.calls += self.blur.lay();
+                            gl::depth_mask(true);
+                        }
                     }
                     self.shape_state(xf, aa);
                     bound = 0;
@@ -1263,6 +1288,8 @@ impl Renderer {
         }
         let (_, fbo, _, _, _) = self.panel.unwrap();
         self.fbo = fbo;
+        // (the eyes' blurs are not the panel's)
+        self.blur.clear();
         self.render(host, nums, strings, tris, &[], &[], v, [0.0, 0.0, 0.0, 0.0]);
         self.fbo = 0;
         gl::bind_framebuffer(0);
@@ -1312,6 +1339,14 @@ impl Renderer {
             gl::bind_vertex_array(0);
         }
         self.calls = 0;
+        let xf = [2.0 / units.0.max(1e-3), -2.0 / units.1.max(1e-3), -1.0, 1.0];
+        if !painted {
+            let mut err = String::new();
+            self.calls += self.blur.prepare(self.tris_prog, self.tris_xf, xf, rect[2], rect[3], &mut err);
+            if !err.is_empty() {
+                self.error = err;
+            }
+        }
         gl::bind_framebuffer(fbo);
         gl::viewport(rect[0], rect[1], rect[2], rect[3]);
         gl::enable(gl::SCISSOR_TEST);
@@ -1327,9 +1362,8 @@ impl Renderer {
         gl::disable(gl::CULL_FACE);
         gl::enable(gl::BLEND);
         gl::blend_func(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
-        let xf = [2.0 / units.0.max(1e-3), -2.0 / units.1.max(1e-3), -1.0, 1.0];
         let tris_pass = |r: &mut Renderer, t: &[f32], depth: bool| {
-            if t.len() < 18 {
+            if t.len() < 18 && !(depth && r.blur.pending()) {
                 return;
             }
             if depth {
@@ -1346,8 +1380,21 @@ impl Renderer {
             gl::bind_buffer(gl::ARRAY_BUFFER, r.tris_vbo);
             let tb = unsafe { std::slice::from_raw_parts(t.as_ptr() as *const u8, t.len() * 4) };
             gl::buffer_data(gl::ARRAY_BUFFER, tb, gl::STREAM_DRAW);
-            gl::draw_arrays(gl::TRIANGLES, 0, (t.len() / 6) as i32);
-            r.calls += 1;
+            // (the scene's: the out-of-focus levels over its solid triangles)
+            let end = (t.len() / 6) as i32;
+            let at = if depth && r.blur.pending() { (r.blur.at() as i32).clamp(0, end) } else { end };
+            for (from, to) in [(0, at), (at, end)] {
+                if to > from {
+                    gl::use_program(r.tris_prog);
+                    gl::bind_vertex_array(r.tris_vao);
+                    gl::draw_arrays(gl::TRIANGLES, from, to - from);
+                    r.calls += 1;
+                }
+                if depth && r.blur.pending() {
+                    r.calls += r.blur.lay();
+                    gl::depth_mask(true);
+                }
+            }
         };
         if !painted {
             gl::enable(gl::DEPTH_TEST);
