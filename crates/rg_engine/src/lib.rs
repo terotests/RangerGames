@@ -1515,13 +1515,12 @@ impl Engine {
         self.xr.events.clear();
         self.lend_files(true);
         let p0 = now_ms();
-        let r = self.script.as_mut().unwrap().call("__frame", arg.write());
+        let r = self.script.as_mut().unwrap().call_json("__frameObj", arg.write());
         let p1 = now_ms();
         let out = self.script.as_mut().unwrap().take_output();
         self.log.extend(out);
         match r {
-            Ok(text) => {
-                let reply = json::parse(&text);
+            Ok(reply) => {
                 self.take_commands(&reply.get("cmds"));
                 let tree = reply.get("tree");
                 self.fluid.step(dt);
@@ -1712,6 +1711,46 @@ impl Engine {
             }
             None => (0.0, 0),
         }
+    }
+
+    /// CErXes's sampling profiler on or off (a tool's: rg_cli RG_PROF); the
+    /// sums start from zero when it is turned on
+    pub fn js_prof(&mut self, on: bool) {
+        if let Some(s) = &mut self.script {
+            let vm = &mut s.vm.vm;
+            vm.prof_on = on;
+            vm.prof_t = now_ms();
+            if on {
+                vm.prof_self.clear();
+                vm.prof_incl.clear();
+                vm.prof_mark.clear();
+            }
+        }
+    }
+
+    /// The profiler's functions, most self time first: (self ms, inclusive ms,
+    /// name and where its source starts)
+    pub fn js_prof_report(&self, top: usize) -> Vec<(f64, f64, String)> {
+        let mut out = Vec::new();
+        if let Some(s) = &self.script {
+            let vm = &s.vm.vm;
+            let mut idx: Vec<usize> = (0..vm.prof_self.len()).filter(|&i| vm.prof_self[i] > 0.0).collect();
+            idx.sort_by(|a, b| vm.prof_self[*b].partial_cmp(&vm.prof_self[*a]).unwrap());
+            for &i in idx.iter().take(top) {
+                let p = &vm.protos[i];
+                let name = if p.name.is_empty() { String::from("<anonymous>") } else { p.name.clone() };
+                let mut at = String::new();
+                if let Some(src) = p.src.as_str() {
+                    let text = vm.sref(src).to_string();
+                    let start = p.src_start.max(0) as usize;
+                    let line = text.chars().take(start).filter(|c| *c == '\n').count() + 1;
+                    let head: String = text.chars().skip(start).take(50).collect::<String>().replace('\n', " ");
+                    at = format!(":{} {}", line, head);
+                }
+                out.push((vm.prof_self[i], vm.prof_incl[i], format!("{}{}", name, at)));
+            }
+        }
+        out
     }
 
     /// the live JS objects by kind and first property names, most first (a test's)

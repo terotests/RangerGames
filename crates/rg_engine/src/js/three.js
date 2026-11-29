@@ -181,7 +181,11 @@ function __hitEvent(h, e) {
 
 // ---- THREE ----
 
-var THREE = (function () {
+// a configurable property of the global object, not a `var`: a game's own
+// `import * as THREE from "three"` is a top-level const, which a var of the
+// same name would make a SyntaxError (CErXes keeps a script's let / const
+// in the global lexical environment, as the spec has it)
+globalThis.THREE = (function () {
   function Vector2(x, y) { this.x = x || 0; this.y = y || 0; this.isVector2 = true; }
   Vector2.prototype = {
     set: function (x, y) { this.x = x; this.y = y; return this; },
