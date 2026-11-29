@@ -7,6 +7,10 @@
 // ({type: "state" | "open" | "leave" | "data"}, see rg.remote in
 // crates/rg_engine/src/js/runtime.js), so a page made for the headset can be
 // tried on one computer. The page's side is in docs/remote.md.
+//
+// Embedded (?remote=parent in an iframe): the page that holds the iframe is
+// the one watching page, over postMessage. The instructor's page uses this to
+// draw the dive in 3D with the browser build of the same game.
 (function (global) {
   "use strict";
   var CHANNEL = "rangergames-remote";
@@ -20,7 +24,14 @@
     this.pages = {};            // id -> last seen
     this.ch = null;
     var self = this;
-    if (typeof BroadcastChannel !== "undefined") {
+    this.parent = global.parent && global.parent !== global && /[?&]remote=parent(&|$)/.test(global.location.search);
+    if (this.parent) {
+      global.addEventListener("message", function (e) {
+        var d = e.data;
+        if (e.source !== global.parent || !d || d.rg !== "remote" || !self.on) return;
+        if (typeof d.text === "string") self.emit({ type: "data", from: 1, text: d.text });
+      });
+    } else if (typeof BroadcastChannel !== "undefined") {
       this.ch = new BroadcastChannel(CHANNEL);
       this.ch.onmessage = function (e) { self.receive(e.data); };
       setInterval(function () { self.ping(); }, PING_MS);
@@ -30,6 +41,23 @@
   // a command from the game: ["remote", op, args]
   RgRemote.prototype.command = function (op, a) {
     a = a || {};
+    if (op === "serve" && this.parent) {
+      // the holding page is the one page, open from the start
+      var was = this.on;
+      this.on = true;
+      this.emit({ type: "state", state: "serving", url: "", code: "parent", port: 0 });
+      if (!was) this.emit({ type: "open", id: 1, clients: 1 });
+      global.parent.postMessage({ rg: "remote", k: "ready" }, "*");
+      return;
+    }
+    if (op === "send" && this.parent) {
+      if (this.on) global.parent.postMessage({ rg: "remote", text: String(a.text) }, "*");
+      return;
+    }
+    if (op === "stop" && this.parent) {
+      if (this.on) { this.on = false; this.emit({ type: "leave", id: 1, clients: 0 }); this.emit({ type: "state", state: "off" }); }
+      return;
+    }
     if (op === "serve") {
       if (!this.ch) { this.emit({ type: "state", state: "error", reason: "no-network" }); return; }
       // the page is read once the engine's call that asked for it has returned

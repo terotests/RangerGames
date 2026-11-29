@@ -67,6 +67,17 @@ const send = (obj) => sendRaw(JSON.stringify(obj));
 drops for a moment; the game hears `open` again and can resend what a new
 page needs (a map, the settings).
 
+## Embedded in the page
+
+A browser build of the game opened in an iframe with `?remote=parent`
+talks to the page that holds it, over postMessage: its `rg.remote.serve()`
+counts the holding page as the one open page (`open` at once), `send` posts
+`{ rg: "remote", text }` to it, and the page's `{ rg: "remote", text }`
+messages come to the game as `message`. The game also posts
+`{ rg: "remote", k: "ready" }` when it serves. DeepDiver's instructor page
+uses this to draw the dive in 3D from the diver's eyes (the game's watch
+mode), with a headset or with its own simulated diver.
+
 ## The game's view
 
 A page can show what the player sees, with no work in the game:
