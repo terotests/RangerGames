@@ -22,7 +22,8 @@ use std::rc::Rc;
 /// All in the object's own units.
 pub const GSTRIDE: usize = 16;
 
-/// Floats of [`GDraw::env`]-like frame data (`genv`), see `gmesh.vs`.
+/// Floats of [`GDraw::env`]-like frame data (`genv`), see `gmesh.vs`; [21]
+/// is where GPU particles go in the scene's triangles (a corner).
 pub const GHEAD: usize = 24;
 /// Floats a light in `genv` after the head.
 pub const GLIGHT: usize = 20;
@@ -61,4 +62,13 @@ pub struct GDraw {
     /// the normal map (`normalMap`, "" none) by the same places, and `normalScale`
     pub normal_map: String,
     pub normal_k: f32,
+    /// GPU particles (scene3d.rs "particles"): `mesh` is then their random
+    /// numbers (`PSTRIDE` each), `m`'s place the object's, and these the
+    /// numbers of shaders/particles/particles.vs's `rg_pu`
+    pub parts: Option<Rc<[f32; PU]>>,
 }
+
+/// Random numbers a GPU particle (particles.vs a_r0, a_r1).
+pub const PSTRIDE: usize = 8;
+/// Numbers of a particle system's draw (particles.vs `rg_pu`, 10 vec4).
+pub const PU: usize = 40;

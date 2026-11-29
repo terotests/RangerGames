@@ -30,6 +30,7 @@ pub mod globe;
 pub mod gltf;
 pub mod heights;
 pub mod lod;
+pub mod particles;
 pub mod motion;
 pub mod picture;
 pub mod rig;
@@ -1441,6 +1442,7 @@ impl Engine {
         self.draw.clear();
         let dt = step / 1000.0;
         self.time += dt;
+        self.scene.advance(dt);
         // a host's compile errors of game shaders (rg_shader::explain) into the game's log
         for m in rg_shader::take_errors() {
             self.log.push(m);

@@ -1247,15 +1247,21 @@ impl Renderer {
                     }
                     // the out-of-focus levels and the clouds go over the scene's solid
                     // triangles, before its see-through ones (`at`: where those start)
+                    // (and the GPU particles: `Meshes::late_at`)
                     let end = *first + *count;
-                    let at = if self.blur.pending() { self.blur.at() as i32 } else if self.clouds.pending() { self.clouds.at() as i32 } else { end }.clamp(*first, end);
-                    for (from, to) in [(*first, at), (at, end)] {
+                    let late = self.meshes.late_at();
+                    let at = if self.blur.pending() { self.blur.at() as i32 } else if self.clouds.pending() { self.clouds.at() as i32 } else if let Some(l) = late { *first + l as i32 } else { end }.clamp(*first, end);
+                    for (k, (from, to)) in [(*first, at), (at, end)].into_iter().enumerate() {
                         if to > from {
                             gl::use_program(self.tris_prog);
                             gl::uniform4f(self.tris_xf, xf[0], xf[1], xf[2], xf[3]);
                             gl::bind_vertex_array(self.tris_vao);
                             gl::draw_arrays(gl::TRIANGLES, from, to - from);
                             self.calls += 1;
+                        }
+                        if k == 0 && late.is_some() {
+                            self.calls += self.meshes.draw_late(xf);
+                            gl::depth_mask(true);
                         }
                         if self.blur.pending() {
                             self.calls += self.blur.lay();
@@ -1438,7 +1444,7 @@ impl Renderer {
         gl::enable(gl::BLEND);
         gl::blend_func(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
         let tris_pass = |r: &mut Renderer, t: &[f32], depth: bool| {
-            if t.len() < 18 && !(depth && (r.blur.pending() || r.clouds.pending())) {
+            if t.len() < 18 && !(depth && (r.blur.pending() || r.clouds.pending() || r.meshes.late_at().is_some())) {
                 return;
             }
             if depth {
@@ -1456,14 +1462,20 @@ impl Renderer {
             let tb = unsafe { std::slice::from_raw_parts(t.as_ptr() as *const u8, t.len() * 4) };
             gl::buffer_data(gl::ARRAY_BUFFER, tb, gl::STREAM_DRAW);
             // (the scene's: the out-of-focus levels over its solid triangles)
+            // (and the GPU particles: `Meshes::late_at`)
             let end = (t.len() / 6) as i32;
-            let at = if !depth { end } else if r.blur.pending() { r.blur.at() as i32 } else if r.clouds.pending() { r.clouds.at() as i32 } else { end }.clamp(0, end);
-            for (from, to) in [(0, at), (at, end)] {
+            let late = if depth { r.meshes.late_at() } else { None };
+            let at = if !depth { end } else if r.blur.pending() { r.blur.at() as i32 } else if r.clouds.pending() { r.clouds.at() as i32 } else if let Some(l) = late { l as i32 } else { end }.clamp(0, end);
+            for (k, (from, to)) in [(0, at), (at, end)].into_iter().enumerate() {
                 if to > from {
                     gl::use_program(r.tris_prog);
                     gl::bind_vertex_array(r.tris_vao);
                     gl::draw_arrays(gl::TRIANGLES, from, to - from);
                     r.calls += 1;
+                }
+                if k == 0 && late.is_some() {
+                    r.calls += r.meshes.draw_late(xf);
+                    gl::depth_mask(true);
                 }
                 if depth && r.blur.pending() {
                     r.calls += r.blur.lay();
@@ -1579,12 +1591,10 @@ impl Renderer {
         let draws: Vec<&[rg_shader::gpu::GDraw]> = eyes.iter().map(|e| e.gdraws).collect();
         let pics = self.pictures_of(gdraw_pictures(&draws), None);
         let mv = [0, 1].map(|i| meshes::MvEye { gdraws: eyes[i].gdraws, genv: eyes[i].genv, env: eyes[i].env, cam: eyes[i].cam, xf: xf[i] });
-        self.calls += self.meshes.draw_multiview(&mv, &pics);
-        // the triangles: both eyes' in one buffer, each into its own view
-        let pass = |r: &mut Renderer, t0: &[f32], t1: &[f32], depth: bool| {
-            if t0.len() + t1.len() < 18 {
-                return;
-            }
+        self.calls += self.meshes.draw_multiview(&mv, &pics, false);
+        // the triangles: both eyes' in one buffer, each into its own view (by
+        // the corner's index); `ranges` of corners drawn, None: all
+        let upload = |r: &mut Renderer, t0: &[f32], t1: &[f32], depth: bool| -> i32 {
             if depth {
                 gl::enable(gl::DEPTH_TEST);
                 gl::depth_mask(true);
@@ -1595,18 +1605,44 @@ impl Renderer {
             let mut t = Vec::with_capacity(t0.len() + t1.len());
             t.extend_from_slice(&t0[..t0.len() / 6 * 6]);
             t.extend_from_slice(t1);
-            gl::use_program(r.mv_tris);
-            gl::uniform4f(r.mv_u[0], xf[0][0], xf[0][1], xf[0][2], xf[0][3]);
-            gl::uniform4f(r.mv_u[1], xf[1][0], xf[1][1], xf[1][2], xf[1][3]);
-            gl::uniform1i(r.mv_u[2], (t0.len() / 6) as i32);
             gl::bind_vertex_array(r.tris_vao);
             gl::bind_buffer(gl::ARRAY_BUFFER, r.tris_vbo);
             let tb = unsafe { std::slice::from_raw_parts(t.as_ptr() as *const u8, t.len() * 4) };
             gl::buffer_data(gl::ARRAY_BUFFER, tb, gl::STREAM_DRAW);
-            gl::draw_arrays(gl::TRIANGLES, 0, (t.len() / 6) as i32);
-            r.calls += 1;
+            (t.len() / 6) as i32
         };
-        pass(self, eyes[0].tris, eyes[1].tris, true);
+        let draw = |r: &mut Renderer, split: usize, ranges: &[(i32, i32)]| {
+            gl::use_program(r.mv_tris);
+            gl::uniform4f(r.mv_u[0], xf[0][0], xf[0][1], xf[0][2], xf[0][3]);
+            gl::uniform4f(r.mv_u[1], xf[1][0], xf[1][1], xf[1][2], xf[1][3]);
+            gl::uniform1i(r.mv_u[2], split as i32);
+            gl::bind_vertex_array(r.tris_vao);
+            for &(from, to) in ranges.iter().filter(|(a, b)| b > a) {
+                gl::draw_arrays(gl::TRIANGLES, from, to - from);
+                r.calls += 1;
+            }
+        };
+        let pass = |r: &mut Renderer, t0: &[f32], t1: &[f32], depth: bool| {
+            if t0.len() + t1.len() < 18 {
+                return;
+            }
+            let n = upload(r, t0, t1, depth);
+            draw(r, t0.len() / 6, &[(0, n)]);
+        };
+        // the GPU particles after each eye's solid triangles, before its see-through ones
+        let late = [0, 1].map(|i| meshes::late_at(eyes[i].gdraws, eyes[i].genv));
+        if late.iter().any(|l| l.is_some()) {
+            let (n0, n1) = ((eyes[0].tris.len() / 6) as i32, (eyes[1].tris.len() / 6) as i32);
+            let a0 = late[0].map_or(n0, |a| (a as i32).min(n0));
+            let a1 = late[1].map_or(n1, |a| (a as i32).min(n1));
+            upload(self, eyes[0].tris, eyes[1].tris, true);
+            draw(self, n0 as usize, &[(0, a0), (n0, n0 + a1)]);
+            self.calls += self.meshes.draw_multiview(&mv, &pics, true);
+            gl::depth_mask(true);
+            draw(self, n0 as usize, &[(a0, n0), (n0 + a1, n0 + n1)]);
+        } else {
+            pass(self, eyes[0].tris, eyes[1].tris, true);
+        }
         if let Some((tex, _, _, _, _)) = self.panel {
             let c0 = eyes[0].panel.unwrap_or(&[]);
             let c1 = eyes[1].panel.unwrap_or(&[]);

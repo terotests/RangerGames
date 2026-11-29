@@ -21,9 +21,14 @@
 //! draw with its matrix; `shaders/mesh/gmesh.vs` lights and projects the
 //! corners, with the hook's mesh.fs or plain.fs after it. Back faces are
 //! culled (a double mesh brings its back faces as triangles of their own).
+//! GPU particles (scene3d.rs "particles", `GDraw::parts`) are drawn apart
+//! (`draw_late`), after the scene's solid triangles and before its see-through
+//! ones (`late_at`): their random numbers are the buffer, one instanced quad
+//! each through `shaders/particles/particles.vs`, depth tested without
+//! writing depth.
 
 use crate::gl;
-use rg_shader::gpu::{GDraw, GHEAD, GLIGHT, GLIGHTS, GSTRIDE};
+use rg_shader::gpu::{GDraw, GHEAD, GLIGHT, GLIGHTS, GSTRIDE, PSTRIDE};
 use std::collections::HashMap;
 
 /// Floats a corner (scene3d.rs `MSTRIDE`).
@@ -95,6 +100,8 @@ struct GProg {
     mv: Vec<i32>,
     /// rg_ntex rg_bump: the normal map and its scale
     bump: [i32; 2],
+    /// particles.vs: rg_pu rg_at
+    parts: [i32; 2],
 }
 
 /// A multiview program's uniforms for view v (`name[v]`; the lights `rg_ls[v * 40]`).
@@ -199,8 +206,10 @@ fn compile_with(vs_path: &str, fs_path: &str, mv: bool) -> Result<u32, String> {
 /// instanced draw each: a school of fish is one call, not seventy.
 fn group_draws(draws: &[GDraw]) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = Vec::new();
+    // (particles: each a draw of its own, after the solid meshes)
+    let parts: Vec<Vec<usize>> = draws.iter().enumerate().filter(|(_, d)| d.parts.is_some()).map(|(i, _)| vec![i]).collect();
     let mut at: HashMap<(u64, bool, &str, &str, (&str, &str), [u32; 7]), usize> = HashMap::new();
-    for (i, d) in draws.iter().enumerate() {
+    for (i, d) in draws.iter().enumerate().filter(|(_, d)| d.parts.is_none()) {
         let m = [d.mat[0].to_bits(), d.mat[1].to_bits(), d.mat[2].to_bits(), d.mat[3].to_bits(), d.uv[0].to_bits(), d.uv[1].to_bits(), d.normal_k.to_bits()];
         let pics = if d.hook { (d.texture.as_str(), d.normal_map.as_str()) } else { ("", "") };
         let k = (d.mesh.id, d.hook, d.key.as_str(), if d.hook { d.uniforms.as_str() } else { "" }, pics, m);
@@ -212,7 +221,13 @@ fn group_draws(draws: &[GDraw]) -> Vec<Vec<usize>> {
             }
         }
     }
+    groups.extend(parts);
     groups
+}
+
+/// Where an eye's GPU particles go in its triangles (`Meshes::late_at`).
+pub fn late_at(gdraws: &[GDraw], genv: &[f32]) -> Option<usize> {
+    if genv.len() >= GHEAD && gdraws.iter().any(|d| d.parts.is_some()) { Some(genv[21].max(0.0) as usize) } else { None }
 }
 
 /// "a=1;b=2,3" into names and numbers.
@@ -424,9 +439,11 @@ impl Meshes {
             let fs = match k.strip_prefix("hook:") {
                 Some("") => "mesh/mesh.fs".to_string(),
                 Some(k) => format!("game:{}", k),
+                None if k == "parts" => "particles/particles.fs".to_string(),
                 None => "mesh/plain.fs".to_string(),
             };
-            let made = match compile_with("mesh/gmesh.vs", &fs, mv) {
+            let vs = if k == "parts" { "particles/particles.vs" } else { "mesh/gmesh.vs" };
+            let made = match compile_with(vs, &fs, mv) {
                 Ok(id) => {
                     let loc = |n: &str| gl::uniform_location(id, n);
                     let env = ENV.iter().map(|(name, _)| loc(name)).collect();
@@ -438,7 +455,8 @@ impl Meshes {
                         Vec::new()
                     };
                     let bump = [loc("rg_ntex"), loc("rg_bump")];
-                    Some(GProg { id, xf: loc("xf"), tex: loc("rg_tex"), textured: loc("rg_textured"), env, u: HashMap::new(), obj, frame, mv: mvl, bump })
+                    let parts = [loc("rg_pu"), loc("rg_at")];
+                    Some(GProg { id, xf: loc("xf"), tex: loc("rg_tex"), textured: loc("rg_textured"), env, u: HashMap::new(), obj, frame, mv: mvl, bump, parts })
                 }
                 Err(e) => {
                     rg_shader::report(&e);
@@ -470,8 +488,8 @@ impl Meshes {
     }
 
     /// The meshes on the GPU (see the module's doc); returns the draw calls.
-    fn draw_gdraws(&mut self, xf: [f32; 4], pics: &HashMap<String, u32>) -> u32 {
-        if self.gdraws.is_empty() || self.genv.len() < GHEAD {
+    fn draw_gdraws(&mut self, xf: [f32; 4], pics: &HashMap<String, u32>, late: bool) -> u32 {
+        if self.gdraws.is_empty() || self.genv.len() < GHEAD || (late && !self.gdraws.iter().any(|d| d.parts.is_some())) {
             return 0;
         }
         self.calls_made += 1;
@@ -491,8 +509,11 @@ impl Meshes {
             let first = base;
             base += g.len();
             let d = &draws[g[0]];
+            if d.parts.is_some() != late {
+                continue;
+            }
             let Some((vao, count)) = self.gbuf(d, now) else { continue };
-            let mut key = if d.hook { format!("hook:{}", d.key) } else { "plain".to_string() };
+            let mut key = if d.parts.is_some() { "parts".to_string() } else if d.hook { format!("hook:{}", d.key) } else { "plain".to_string() };
             if self.gprog(&key).is_none() && d.hook {
                 // the game's hook did not compile: the engine's own
                 key = "hook:".to_string();
@@ -522,9 +543,10 @@ impl Meshes {
                     at += size;
                 }
             }
-            calls += self.draw_group(d, &key, id, obj, texl, texdl, pics, vao, count, first, g.len());
+            calls += if d.parts.is_some() { self.draw_parts(d, &key, vao, count) } else { self.draw_group(d, &key, id, obj, texl, texdl, pics, vao, count, first, g.len()) };
         }
         gl::disable(gl::CULL_FACE);
+        gl::depth_mask(true);
         // (nothing of ours left bound for what is drawn next: the panel, the 2D view)
         gl::bind_vertex_array(0);
         gl::bind_buffer(gl::ARRAY_BUFFER, 0);
@@ -570,6 +592,18 @@ impl Meshes {
             gl::bind_vertex_array(vao);
             let vbo = gl::create_buffer();
             gl::bind_buffer(gl::ARRAY_BUFFER, vbo);
+            if d.parts.is_some() {
+                // particles: their random numbers, two vec4 each, one a quad
+                let n = d.mesh.data.len() / PSTRIDE * PSTRIDE;
+                let b = unsafe { std::slice::from_raw_parts(d.mesh.data.as_ptr() as *const u8, n * 4) };
+                gl::buffer_data(gl::ARRAY_BUFFER, b, gl::STATIC_DRAW);
+                for i in 0..2u32 {
+                    gl::enable_attrib(i);
+                    gl::attrib_pointer(i, 4, gl::FLOAT, false, (PSTRIDE * 4) as i32, i as usize * 16);
+                    gl::attrib_divisor(i, 1);
+                }
+                return GBuf { vao, vbo, count: (n / PSTRIDE) as i32, used: 0, mesh: std::rc::Rc::downgrade(&d.mesh) };
+            }
             let n = d.mesh.data.len() / GSTRIDE * GSTRIDE;
             let b = unsafe { std::slice::from_raw_parts(d.mesh.data.as_ptr() as *const u8, n * 4) };
             gl::buffer_data(gl::ARRAY_BUFFER, b, gl::STATIC_DRAW);
@@ -626,13 +660,30 @@ impl Meshes {
         1
     }
 
+    /// A particle system's draw (its program in use, the frame's uniforms
+    /// set): a quad a particle, premultiplied over what is there (the caller's
+    /// blending: ONE, ONE_MINUS_SRC_ALPHA), depth tested, not writing depth.
+    fn draw_parts(&mut self, d: &GDraw, key: &str, vao: u32, count: i32) -> u32 {
+        let (Some(u), Some(p)) = (d.parts.as_ref(), self.gprogs.get(key).and_then(|p| p.as_ref())) else { return 0 };
+        gl::disable(gl::CULL_FACE);
+        gl::depth_mask(false);
+        gl::uniform4fv(p.parts[0], &u[..]);
+        gl::uniformn(p.parts[1], &d.m[9..12]);
+        gl::bind_vertex_array(vao);
+        gl::draw_arrays_instanced(gl::TRIANGLES, 0, 6, count);
+        1
+    }
+
     /// Both eyes' GPU meshes in one multiview pass (the bound framebuffer has
     /// two views; gmesh.vs with `RG_MV`): the first eye's draws, and the
     /// second's objects that the first does not see, placed from the first
     /// eye; each view takes its own eye's view, lights, fog and depth.
     /// Returns the draw calls.
-    pub fn draw_multiview(&mut self, eyes: &[MvEye; 2], pics: &HashMap<String, u32>) -> u32 {
+    pub fn draw_multiview(&mut self, eyes: &[MvEye; 2], pics: &HashMap<String, u32>, late: bool) -> u32 {
         if eyes.iter().all(|e| e.gdraws.is_empty()) || eyes.iter().any(|e| e.genv.len() < GHEAD) {
+            return 0;
+        }
+        if late && !eyes.iter().any(|e| e.gdraws.iter().any(|d| d.parts.is_some())) {
             return 0;
         }
         self.calls_made += 1;
@@ -661,8 +712,11 @@ impl Meshes {
             let first = base;
             base += g.len();
             let d = &draws[g[0]];
+            if d.parts.is_some() != late {
+                continue;
+            }
             let Some((vao, count)) = self.gbuf(d, now) else { continue };
-            let mut key = if d.hook { format!("mv:hook:{}", d.key) } else { "mv:plain".to_string() };
+            let mut key = if d.parts.is_some() { "mv:parts".to_string() } else if d.hook { format!("mv:hook:{}", d.key) } else { "mv:plain".to_string() };
             if self.gprog(&key).is_none() && d.hook {
                 key = "mv:hook:".to_string();
             }
@@ -702,9 +756,10 @@ impl Meshes {
                     at += size;
                 }
             }
-            calls += self.draw_group(d, &key, id, obj, texl, texdl, pics, vao, count, first, g.len());
+            calls += if d.parts.is_some() { self.draw_parts(d, &key, vao, count) } else { self.draw_group(d, &key, id, obj, texl, texdl, pics, vao, count, first, g.len()) };
         }
         gl::disable(gl::CULL_FACE);
+        gl::depth_mask(true);
         gl::bind_vertex_array(0);
         gl::bind_buffer(gl::ARRAY_BUFFER, 0);
         self.evict(now);
@@ -738,6 +793,19 @@ impl Meshes {
         Some(t)
     }
 
+    /// Where the frame's GPU particles go in the scene's triangles (a corner:
+    /// after the solid ones, scene3d.rs `genv[21]`), None without particles.
+    pub fn late_at(&self) -> Option<usize> {
+        late_at(&self.gdraws, &self.genv)
+    }
+
+    /// The frame's GPU particles (see `late_at`), depth tested over what is
+    /// drawn, the caller's blending (ONE, ONE_MINUS_SRC_ALPHA). Returns the
+    /// draw calls.
+    pub fn draw_late(&mut self, xf: [f32; 4]) -> u32 {
+        self.draw_gdraws(xf, &HashMap::new(), true)
+    }
+
     /// Draws the meshes with depth testing on (the caller's state); `xf` maps
     /// the game's units to clip space (as the triangles'); `pics`: the
     /// batches' pictures as textures (`pictures`; one not there yet is drawn
@@ -746,7 +814,7 @@ impl Meshes {
         if self.is_empty() {
             return 0;
         }
-        let mut calls = self.draw_gdraws(xf, pics);
+        let mut calls = self.draw_gdraws(xf, pics, false);
         let env = std::mem::take(&mut self.env);
         if self.tris.len() >= STRIDE * 3 && !self.batches.is_empty() {
             if self.vao == 0 {
@@ -855,7 +923,7 @@ mod tests {
         use rg_shader::gpu::{GDraw, GMesh, GENV};
         use std::rc::Rc;
         let mut m = Meshes::default();
-        let draw = |mesh: &Rc<GMesh>| GDraw { obj: 0, mesh: mesh.clone(), m: [0.0; 12], n: [0.0; 9], mat: [0.0; 4], hook: false, key: String::new(), uniforms: String::new(), texture: String::new(), uv: [1.0, 1.0], normal_map: String::new(), normal_k: 1.0 };
+        let draw = |mesh: &Rc<GMesh>| GDraw { obj: 0, mesh: mesh.clone(), m: [0.0; 12], n: [0.0; 9], mat: [0.0; 4], hook: false, key: String::new(), uniforms: String::new(), texture: String::new(), uv: [1.0, 1.0], normal_map: String::new(), normal_k: 1.0, parts: None };
         let a = Rc::new(GMesh { id: 1, data: vec![0.0; GSTRIDE * 3] });
         let b = Rc::new(GMesh { id: 2, data: vec![0.0; GSTRIDE * 6] });
         m.set_gdraws(&[draw(&a), draw(&b)], &[0.0; GENV]);
@@ -877,7 +945,7 @@ mod tests {
         let mut m = Meshes::default();
         let fish = Rc::new(GMesh { id: 1, data: vec![0.0; GSTRIDE * 3] });
         let rock = Rc::new(GMesh { id: 2, data: vec![0.0; GSTRIDE * 3] });
-        let draw = |mesh: &Rc<GMesh>, u: &str| GDraw { obj: 0, mesh: mesh.clone(), m: [0.0; 12], n: [0.0; 9], mat: [0.0; 4], hook: true, key: "fish".into(), uniforms: u.into(), texture: String::new(), uv: [1.0, 1.0], normal_map: String::new(), normal_k: 1.0 };
+        let draw = |mesh: &Rc<GMesh>, u: &str| GDraw { obj: 0, mesh: mesh.clone(), m: [0.0; 12], n: [0.0; 9], mat: [0.0; 4], hook: true, key: "fish".into(), uniforms: u.into(), texture: String::new(), uv: [1.0, 1.0], normal_map: String::new(), normal_k: 1.0, parts: None };
         // seventy fish of one kind, a rock among them, and a kind of its own uniforms
         let mut d: Vec<GDraw> = (0..70).map(|_| draw(&fish, "silver:1")).collect();
         d.insert(30, draw(&rock, "silver:1"));

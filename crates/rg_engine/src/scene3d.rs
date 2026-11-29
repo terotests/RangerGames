@@ -57,6 +57,19 @@
 //!                                               // draws GPU splats (else the squares), material:
 //!                                               // { shader, u } a game's sprite() (rg.shader kind
 //!                                               // "sprite", shaders/README.md)
+//!                             | "particles"    // GPU particles (particles.rs), nothing simulated a
+//!                                               // frame: count, mode: "field" (default: fill box:
+//!                                               // [x, y, z] round x, y, z and stay put in the world,
+//!                                               // drifting by v: [x, y, z]; edge: the share that
+//!                                               // fades at the sides) or "stream" (from x, y, z in
+//!                                               // dir + spread at speed: [min, max], v added, g a
+//!                                               // pull, life: [min, max] s, born again), size:
+//!                                               // [start, end] (a field: smallest, biggest), color,
+//!                                               // colorEnd, alpha: [start, end], sway (units) and
+//!                                               // swayHz, near (none nearer the eye), bright,
+//!                                               // blend: "add" (light) or see-through, seed; time
+//!                                               // runs with the frames unless set { time }; where
+//!                                               // meshes are not drawn on the GPU: puffs in color
 //!                             | "splats"       // a baked particle run (src: a .rgps, splats.rs): axes,
 //!                                               // scale, palette (cold to hot), time; res (0.5: the
 //!                                               // density picture's pixels a screen pixel, less is
@@ -716,7 +729,7 @@ fn obj_mesh(a: &Json, shape: &str, size: &[f64], detail: Option<usize>) -> Mesh 
         heightfield(size, &hs)
     } else if shape == "mesh" {
         tri_mesh(a)
-    } else if shape == "puffs" || shape == "dust" || shape == "burst" || shape == "splats" {
+    } else if shape == "puffs" || shape == "dust" || shape == "burst" || shape == "splats" || shape == "particles" {
         Mesh::plain(Vec::new(), Vec::new())
     } else {
         mesh(shape, size, detail.unwrap_or(a.get("detail").as_num(12.0) as usize))
@@ -845,6 +858,8 @@ struct Obj {
     dust: bool,
     /// a "burst" object: its particles (burst.rs), placed from `pos`
     burst: Option<Box<crate::burst::Burst>>,
+    /// a "particles" object: drawn on the GPU from the time (particles.rs)
+    parts: Option<Box<crate::particles::Particles>>,
     /// a "splats" object: its baked run and how it lies in the world
     splats: Option<Box<SplatRun>>,
     /// material.shader: a game's mesh() hook (rg.shader kind "mesh"), "" for the engine's look
@@ -987,7 +1002,7 @@ struct WorldCache {
 }
 
 static MESH_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-fn next_gen() -> u64 {
+pub(crate) fn next_gen() -> u64 {
     MESH_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -1947,6 +1962,7 @@ impl Scene {
                     puffs: a.get("puffs").items().iter().map(|v| v.as_num(0.0)).collect(),
                     dust: shape == "dust",
                     burst: if shape == "burst" { Some(Box::new(crate::burst::Burst::new(a))) } else { None },
+                    parts: None,
                     splats: if shape == "splats" {
                         self.splat_bytes.take().and_then(crate::splats::Splats::new).map(|r| Box::new(SplatRun::new(r, a)))
                     } else {
@@ -1972,6 +1988,9 @@ impl Scene {
                     gball: std::cell::Cell::new((0, [0.0; 3], 0.0)),
                 };
                 let mut o = o;
+                if shape == "particles" {
+                    o.parts = Some(Box::new(crate::particles::Particles::new(a, o.color)));
+                }
                 // a baked mesh file: the object's mesh is one of its parts
                 // (a glTF model: its parts are its primitives by picture, each with its picture)
                 let (meshes, pics): (Vec<Mesh>, Vec<GltfPics>) = match self.mesh_gltf.take() {
@@ -2034,6 +2053,9 @@ impl Scene {
                     }
                     if let Some(l) = o.label.as_mut() {
                         l.set(a);
+                    }
+                    if let Some(p) = o.parts.as_mut() {
+                        p.set(a, o.color, false);
                     }
                     if let Some(b) = o.burst.as_mut() {
                         b.time = a.get("time").as_num(b.time);
@@ -2552,7 +2574,9 @@ impl Scene {
             if o.opacity <= 0.0 {
                 continue;
             }
-            for pf in o.puffs.chunks_exact(if o.dust { 8 } else { 6 }) {
+            // (particles: as puffs here, `Particles::puffs`)
+            let ppuffs = o.parts.as_ref().map(|p| p.puffs(o.pos));
+            for pf in ppuffs.as_deref().unwrap_or(&o.puffs).chunks_exact(if o.dust { 8 } else { 6 }) {
                 let c = add(o.pos, [pf[0], pf[1], pf[2]]);
                 let v = to_view(c);
                 let rgb = self.fogged_at(mul(o.color, pf[5]), c);
@@ -2956,6 +2980,15 @@ impl Scene {
         self.eye = Some(eye);
         self.render_gl(w, h, true);
         self.eye = None;
+    }
+
+    /// The frames' time (seconds): GPU particles whose time the game does not set.
+    pub fn advance(&mut self, dt: f64) {
+        for o in self.objs.iter_mut() {
+            if let Some(p) = o.parts.as_mut() {
+                p.advance(dt);
+            }
+        }
     }
 
     /// Whether the object is drawn on the GPU (`gdraws`) rather than face by face.
@@ -3395,6 +3428,32 @@ impl Scene {
             if !o.visible {
                 continue;
             }
+            // GPU particles: one instanced draw, their places worked out there
+            if let (Some(p), true) = (o.parts.as_ref(), self.gpu_ok) {
+                if p.count() > 0 && o.opacity > 0.0 {
+                    let t = sub(o.pos, cam);
+                    let mut u = p.uniforms(o.pos);
+                    u[32] *= o.opacity as f32;
+                    let mut m = [0f32; 12];
+                    m[9..12].copy_from_slice(&[t[0] as f32, t[1] as f32, t[2] as f32]);
+                    gdraws.push(GDraw {
+                        obj: o.uid,
+                        mesh: p.randoms(),
+                        m,
+                        n: [0.0; 9],
+                        mat: [0.0; 4],
+                        hook: false,
+                        key: String::new(),
+                        uniforms: String::new(),
+                        texture: String::new(),
+                        uv: [1.0, 1.0],
+                        normal_map: String::new(),
+                        normal_k: 1.0,
+                        parts: Some(Rc::new(u)),
+                    });
+                }
+                continue;
+            }
             if let Some((lin, nrm, c, rad)) = g {
                 if *rad > 0.0 && unseen(*c, *rad, o.wsurf) {
                     continue;
@@ -3425,6 +3484,7 @@ impl Scene {
                     uv: [o.uv_scale[0] as f32, o.uv_scale[1] as f32],
                     normal_map: if hook && Self::bumped(o) { o.normal_map.clone() } else { String::new() },
                     normal_k: o.normal_k as f32,
+                    parts: None,
                 });
                 drawn += o.mesh.faces.len();
                 continue;
@@ -3443,7 +3503,9 @@ impl Scene {
             let phong = scene_phong && !blurred;
             let soft_from = tris.len();
             // puffs: see-through rings, added like the other see-through faces
-            for pf in o.puffs.chunks_exact(if o.dust { 8 } else { 6 }) {
+            // (particles where meshes are not drawn on the GPU: as puffs)
+            let ppuffs = o.parts.as_ref().map(|p| p.puffs(o.pos));
+            for pf in ppuffs.as_deref().unwrap_or(&o.puffs).chunks_exact(if o.dust { 8 } else { 6 }) {
                 let c = add(o.pos, [pf[0], pf[1], pf[2]]);
                 let v = to_view(c);
                 let rgb = self.fogged_at(mul(o.color, pf[5]), c);
@@ -3987,6 +4049,10 @@ impl Scene {
         self.plights = plights;
         self.menv = if mtris.is_empty() && gdraws.is_empty() && self.mgpu.is_empty() { Vec::new() } else { self.mesh_env(cam) };
         self.genv = if gdraws.is_empty() { Vec::new() } else { self.gpu_env(cam, r, u, f, focal, cx, cy, dn, df) };
+        // (where GPU particles go in `tris`: after the solid triangles, before the see-through ones)
+        if let Some(v) = self.genv.get_mut(21) {
+            *v = (t0 / 6) as f32;
+        }
         self.gdraws = gdraws;
         self.gcam = cam;
         self.mtris = mtris;
