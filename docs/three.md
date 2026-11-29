@@ -20,6 +20,21 @@ A see-through object with `layer: -1` is a backdrop: its light is added at the
 far end, before the JSX world, so everything else is drawn over it (a glow, a
 nebula, rays behind the figures).
 
+Depth of field: `rg.three("add" | "set", { id, blur })` draws an object out
+of focus. `blur` is how soft, in thousandths of a radian on the screen (the
+blur's sigma: 2 is a little, 6 a lot; the same angle on a phone and in a
+headset). The engine has no lens: the game says what is out of focus, e.g.
+`blur = 4.5 * (1 - focus / distance) ** 2` for things behind what the camera
+is focused on. Only the blurred objects cost: each level of them (objects
+about as soft as each other, at most four) is painted into a small picture
+the size of its box on the screen, coarser the softer it is, blurred there
+and laid over the scene; the rest of the frame is drawn as before, with its
+smooth edges. Sharp objects in front of a blurred one stay in front. For
+solid objects on a host that paints with GL (phone, tablet, Quest, the web
+with `?gl=1`); elsewhere, in the side-by-side stereo and for see-through
+objects it is ignored and the object is sharp. Planets and the 2D view are
+not blurred. Code: scene3d.rs `btris`, `crates/rg_gl/src/blur.rs`.
+
 A name in the world: `rg.three("add", { id, shape: "label", text, x, y, z,
 size: 14, color, opacity, align: "center" | "left" | "right", dx, dy, weight })`
 draws `text` where (x, y, z) falls in the view, facing the viewer and the

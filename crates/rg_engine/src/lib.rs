@@ -1450,6 +1450,8 @@ impl Engine {
                 let stereo = self.xr.mode == xr::Mode::Stereo && self.xr.eyes_on() && self.gl3d;
                 // (the stereo picture is one list of triangles: no hooks there)
                 self.scene.mesh_ok = self.gl3d && (self.gl_all || self.meshes) && !stereo;
+                // (out-of-focus objects: a host that paints everything with GL, rg_gl)
+                self.scene.blur_ok = self.gl3d && self.gl_all && !stereo;
                 let eyes = stereo || self.xr.immersive();
                 self.scene.eyes_only = eyes;
                 self.world.borrow_mut().eyes_only = eyes;
