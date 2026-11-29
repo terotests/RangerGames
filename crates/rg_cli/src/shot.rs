@@ -18,8 +18,8 @@ use std::ffi::c_void;
 
 // ---- EGL ----
 
-type EglDisplay = *mut c_void;
-const EGL_NONE: i32 = 0x3038;
+pub(crate) type EglDisplay = *mut c_void;
+pub(crate) const EGL_NONE: i32 = 0x3038;
 
 struct Egl {
     display: EglDisplay,
@@ -28,7 +28,7 @@ struct Egl {
     pub samples: i32,
 }
 
-unsafe fn egl_fn<T>(name: &str) -> Result<T, String> {
+pub(crate) unsafe fn egl_fn<T>(name: &str) -> Result<T, String> {
     let p = gl::sys::egl_sym(name);
     if p.is_null() {
         return Err(format!("EGL function missing: {}", name));
@@ -192,8 +192,8 @@ impl Drop for Egl {
 /// The fonts text is written with: a regular and a bold one, then
 /// fallbacks for symbols (✕ ★ ♥ …), then a colour emoji font (its PNG glyphs:
 /// Noto Color Emoji's CBDT, Apple Color Emoji's sbix).
-struct Font {
-    regular: Option<fontdue::Font>,
+pub(crate) struct Font {
+    pub regular: Option<fontdue::Font>,
     bold: Option<fontdue::Font>,
     fallback: Vec<fontdue::Font>,
     emoji: Option<Vec<u8>>,
@@ -223,7 +223,7 @@ enum Glyph<'f> {
 }
 
 impl Font {
-    fn new() -> Font {
+    pub fn new() -> Font {
         let regular = load_font(
             "RG_FONT",
             &[
@@ -319,11 +319,11 @@ fn emoji_advance(face: &ttf_parser::Face, g: ttf_parser::GlyphId, size: f32) -> 
     face.glyph_hor_advance(g).map(|a| a as f32 / upem * size).unwrap_or(size * 1.2)
 }
 
-struct ShotHost<'a> {
-    files: &'a rg_core::vfs::Vfs,
-    font: &'a Font,
+pub(crate) struct ShotHost<'a> {
+    pub files: &'a rg_core::vfs::Vfs,
+    pub font: &'a Font,
     /// pictures that did not decode (said once)
-    bad: &'a mut HashMap<String, bool>,
+    pub bad: &'a mut HashMap<String, bool>,
 }
 
 fn premultiply(px: &mut [u8]) {

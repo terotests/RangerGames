@@ -16,6 +16,7 @@ rg shot games <game> --at 0.5,1,2,4 --sheet --out /tmp/s.png   # motion at one l
 rg shot games <game> --at 3 --set Q='{"level":3}'    # jump to a scene (game reads rg.load("Q"))
 rg compare /tmp/a.png /tmp/b.png --out /tmp/d.png    # what changed
 rg new games <id> "Name"                             # a new game with its own AGENTS.md
+rg run games <game>                                  # play it in a window; saves reload it (people, on a Mac)
 ```
 
 Fast-loop rules (docs/cli.md#fast-loop): one change → `rg check` → `rg shot`

@@ -2,7 +2,8 @@
 //! rg_cli: the engine without a screen.
 //!
 //!   rg_cli pack <dir> <out.rgpk>          a folder as a pack (for the web and Android hosts)
-//!   rg_cli run <games dir> <game> [frames] [--tap x,y@frame]… [--key k@frame]…
+//!   rg run <games dir> [game]              the game in a window (GL), saves reload it
+//!   rg_cli run <games dir> <game> <frames> [--tap x,y@frame]… [--key k@frame]…
 //!                                         runs a game headless and prints what it drew
 //!   rg_cli test <games dir> [frames]      runs every game with taps all over the screen;
 //!                                         fails when a script throws
@@ -19,6 +20,7 @@
 
 mod scaffold;
 mod shot;
+mod window;
 
 use rg_core::vfs::Vfs;
 use rg_engine::Engine;
@@ -320,7 +322,9 @@ const HELP: &str = "rg: the RangerGames engine from the command line (docs/cli.m
   rg shot <games dir> <game> [--at S[,S…]] [--out f.png] [--sheet] [--set key=json] [--tap x,y@S]
                                      a real GL frame (shaders, clouds, blur, shadows) as a PNG + frame times
   rg compare <a.png> <b.png> [--out diff.png]   how much two pictures differ
-  rg run <games dir> <game> [frames] what a game drew, as text (host commands, log)
+  rg run <games dir> [game] [--size WxH] [--zoom Z] [--set key=json] [--device] [--fps]
+                                     the game in a window (GL as on the phone); a saved file reloads it
+  rg run <games dir> <game> <frames> what a game drew, as text (host commands, log)
   rg test <games dir> [frames]       every game with taps all over; fails when a script throws
   rg pack <dir> <out.rgpk>           a folder as a pack (web, Android)
 
@@ -494,7 +498,21 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(|s| s.as_str()) {
         Some("pack") => pack(&args[1..]),
-        Some("run") => run(&args[1..]),
+        // a frame count, --tap or --key: headless, the draw stream as text (as before)
+        Some("run") if args[1..].iter().skip(2).any(|a| a.parse::<usize>().is_ok() || a == "--tap" || a == "--key" || a == "--text") => {
+            let a: Vec<String> = args[1..].iter().filter(|a| *a != "--text").cloned().collect();
+            run(&a)
+        }
+        Some("run") => match window::parse(&args[1..]) {
+            Ok(o) => {
+                let e = engine_for(&o.games);
+                window::run(o, e)
+            }
+            Err(m) => {
+                eprintln!("{}", m);
+                2
+            }
+        },
         Some("test") => test(&args[1..]),
         Some("shaders") => shaders(&args[1..]),
         Some("shot") => match shot::parse(&args[1..]) {
