@@ -182,7 +182,21 @@ impl WinGl {
             let get_error: unsafe extern "C" fn() -> i32 = egl_fn("eglGetError")?;
             let swap: unsafe extern "C" fn(EglDisplay, *mut c_void) -> u32 = egl_fn("eglSwapBuffers")?;
 
-            let display = get_display(native_display);
+            // macOS: ANGLE's Metal backend, which draws into our CAMetalLayer (its
+            // default there is OpenGL-on-Metal, whose CGL surface did not show)
+            let mut display: EglDisplay = std::ptr::null_mut();
+            #[cfg(target_os = "macos")]
+            if let Ok(get_platform) = egl_fn::<unsafe extern "C" fn(u32, *mut c_void, *const isize) -> EglDisplay>("eglGetPlatformDisplay") {
+                // EGL_PLATFORM_ANGLE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_ANGLE: METAL
+                display = get_platform(0x3202, std::ptr::null_mut(), [0x3203, 0x3489, EGL_NONE as isize].as_ptr());
+                let (mut a, mut b) = (0, 0);
+                if !display.is_null() && initialize(display, &mut a, &mut b) == 0 {
+                    display = std::ptr::null_mut();
+                }
+            }
+            if display.is_null() {
+                display = get_display(native_display);
+            }
             let (mut major, mut minor) = (0, 0);
             if display.is_null() || initialize(display, &mut major, &mut minor) == 0 {
                 return Err(format!("EGL: eglInitialize failed (0x{:x})", get_error()));
