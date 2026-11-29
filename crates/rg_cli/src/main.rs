@@ -42,7 +42,18 @@ fn engine_for(games: &str) -> Engine {
     if let Ok(lang) = std::env::var("RG_LANG") {
         e.vfs.write_text("/save/_settings.json", &format!("{{\"lang\":\"{}\"}}", lang));
     }
-    e.resize(360.0, 640.0);
+    // RG_SIZE=WxH: another screen (the tablet: 800x1340)
+    let (w, h) = std::env::var("RG_SIZE")
+        .ok()
+        .and_then(|v| v.split_once('x').map(|(a, b)| (a.parse().unwrap_or(360.0), b.parse().unwrap_or(640.0))))
+        .unwrap_or((360.0, 640.0));
+    e.resize(w, h);
+    // RG_GL=1: as the Android and web hosts that paint everything with GL
+    // (the 3D's triangles and layers made as there)
+    if std::env::var("RG_GL").is_ok() {
+        e.gl3d = true;
+        e.gl_all = true;
+    }
     e
 }
 
@@ -88,9 +99,14 @@ fn run(args: &[String]) -> i32 {
     // RG_RETAINCHECK: each paint-only frame is drawn the full way too and
     // compared (the count of differing frames is printed)
     e.ui.check = std::env::var("RG_RETAINCHECK").is_ok();
+    // RG_PROF=n: CErXes's profiler from frame n on; its table at the end
+    let prof_from: usize = std::env::var("RG_PROF").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let t0 = std::time::Instant::now();
     let mut status = 0;
     for f in 1..=frames {
+        if prof_from > 0 && f == prof_from {
+            e.js_prof(true);
+        }
         for (x, y, at) in taps.iter() {
             if *at == f {
                 let (sx, sy) = (x * e.scale + e.off_x, y * e.scale + e.off_y);
@@ -128,6 +144,13 @@ fn run(args: &[String]) -> i32 {
         e.ui.paint_frames,
         e.ui.layout_frames
     );
+    if prof_from > 0 {
+        e.js_prof(false);
+        println!("  self ms   incl ms  function (from frame {})", prof_from);
+        for (s, i, name) in e.js_prof_report(40) {
+            println!("{:9.1} {:9.1}  {}", s, i, name);
+        }
+    }
     if e.ui.check {
         println!("retain check: {} of {} kept frames differ from the full path", e.ui.check_bad, e.ui.paint_frames + e.ui.layout_frames);
         if e.ui.check_bad > 0 {
