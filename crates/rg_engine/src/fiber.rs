@@ -663,7 +663,11 @@ impl World {
                 let b = fs.read(&vfs::join(&base, uri));
                 if b.is_empty() { None } else { Some(b) }
             };
-            gltf::parse(&bytes, &side).map(Rc::new)
+            gltf::parse(&bytes, &side).map(|mut a| {
+                // (corners are coloured here: a picture becomes their colours)
+                gltf::bake_textures(&mut a, &side);
+                Rc::new(a)
+            })
         };
         self.models.insert(src.to_string(), r.clone());
         r

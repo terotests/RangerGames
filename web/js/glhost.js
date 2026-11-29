@@ -161,7 +161,8 @@
         var img = host.images.get(src);
         if (!img) {
           if (host.imageState && host.imageState[src] === "error") return -2;
-          if (!host.imageState || !host.imageState[src]) host.image(src);
+          // (after the frame: reading the file calls into the engine, which is busy drawing now)
+          if (!host.imageState || !host.imageState[src]) Promise.resolve().then(function () { host.image(src); });
           return -1;
         }
         var gl = self.gl;

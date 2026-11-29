@@ -17,6 +17,7 @@ layout(location = 3) in vec4 h0;     // its horizon in 16 directions, 0..1 = -90
 layout(location = 4) in vec4 h1;
 layout(location = 5) in vec4 h2;
 layout(location = 6) in vec4 h3;
+layout(location = 7) in vec2 uv;     // the place on the object's picture (times textureRepeat)
 uniform vec4 xf;
 uniform vec3 g_m0, g_m1, g_m2;       // the mesh's frame into view space (the view's rows times the turn)
 uniform vec3 g_t;                    // the mesh's middle in view space
@@ -25,9 +26,10 @@ uniform vec2 g_d;                    // depth: clip z = g_d.x * z - g_d.y
 uniform vec3 g_r0, g_r1, g_r2;       // the turn's rows: the mesh's frame into the world
 uniform vec3 g_pos;                  // the mesh's middle in the world
 uniform vec3 g_amb;                  // ambient light
+uniform float g_uvk;                 // 1: the corners have places on a picture
 uniform vec4 g_sun;                  // the strongest directional light's way in the mesh's frame; w 1: it has horizons
 uniform vec3 g_l0, g_c0, g_l1, g_c1, g_l2, g_c2, g_l3, g_c3;   // directional lights: way, colour times intensity
-out vec3 v_p; out vec3 v_n; out vec3 v_col; out vec3 v_base; out vec3 v_amb; out vec3 v_sun;
+out vec3 v_p; out vec3 v_n; out vec3 v_col; out vec3 v_base; out vec3 v_amb; out vec3 v_sun; out vec2 v_uv; out vec3 v_dk;
 
 // scene3d.rs horizon_light: up is the way out from the middle through the corner
 float horizonLight(vec3 up, vec3 l) {
@@ -56,6 +58,8 @@ void main() {
   v_amb = g_amb;
   v_base = base;
   v_col = base * (g_amb + sun);
+  v_uv = uv;
+  v_dk = (g_amb + sun) * g_uvk;
   vec3 v = vec3(dot(g_m0, ps), dot(g_m1, ps), dot(g_m2, ps)) + g_t;
   // screen x = cx + v.x / z * focal, y = cy - v.y / z * focal, then xf; times z
   // (no division: the GPU cuts what is behind the eye)

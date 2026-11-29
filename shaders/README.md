@@ -32,7 +32,7 @@ What differs between hosts is passed as a define, not written twice:
 - `lib/water.glsl`: the scene's water per pixel (`water_seen`, `water_surface`,
   `water_caustic`, `water_down`, `water_inscatter`, `water_backdrop`, `water_sun`);
   needs the `rg_` uniforms of `mesh/mesh.fs`
-- `mesh/`: 3D meshes through the `mesh()` hook (`mesh.vs`, `mesh.fs`, the engine's own `mesh.glsl`; `mesh_gpu.vs` for a smooth solid mesh under plain light, ambient and up to four directional lights, on an rg_gl host: its corners stay on the GPU and are turned, lit and projected there, so the hook gets the same values without the CPU's work each frame and eye);
+- `mesh/`: 3D meshes through the `mesh()` hook (`mesh.vs`, `mesh.fs`, the engine's own `mesh.glsl`; `mesh_gpu.vs` for a smooth solid mesh under plain light, ambient and up to four directional lights, on an rg_gl host: its corners stay on the GPU and are turned, lit and projected there, so the hook gets the same values without the CPU's work each frame and eye; its picture and places go with it);
   rg_gl `meshes.rs` and web/js/gl3d.js (WebGL2)
 - `globe/globe.fs`: textured globes (draw kind 8), ray cast per pixel, with the `surface()` hook
   (`globe/surface.glsl` the engine's own); painter.js `Spheres` and
@@ -120,12 +120,20 @@ eye's side; smooth meshes: the corners' normals blended), `col` the colour the
 engine worked out at the corners (lit, fogged: return it for the engine's
 look), `base` the object's own colour, `amb` the light that is not the sun
 (ambient, lamps), `sun` the sun's light on it without caustics (n . l), `eye`,
-`view` (unit, eye to `p`), `t` the water's time. Under water `amb` and `sun`
+`view` (unit, eye to `p`), `t` the water's time, `uv` the place on the
+object's picture (`texture`), `tex` the picture there (white without one), `dk`
+what a unit of `base` becomes in `col`; `textured(m)` is `col` with the picture
+on it (the engine's own hook returns it). A hook that lights `base` itself
+uses `m.base * m.tex.rgb`. A mesh with a game's hook and a `texture` but no
+places of its own (a baked rock) has the picture bound all the same, as the
+sampler `rg_tex` (repeating, with mipmaps): the hook reads it by places it
+works out itself, a rock from three sides (`texture(rg_tex, q.yz)` ...); `m.tex`
+is then not to be used. Under water `amb` and `sun`
 have already lost colour on their way down. The hook returns the colour seen
 (alpha is not used: meshes are solid), so it does the fog itself:
 `water_seen(c, m.p)` under water. Faces cut by the near plane, see-through
 objects and hosts without the hook (the Canvas painter, WebGL1, desktop stereo)
-take the engine's corners. `lib/water.glsl` is included:
+take the engine's corners (a picture then colours each face by its mean there). `lib/water.glsl` is included:
 
 ```ts
 rg.shader("sand", { src: "shaders/sand.glsl", kind: "mesh" });
@@ -168,7 +176,7 @@ vec4 sprite(Sprite s) {
 - Reserved names: `liquid`: `den`, `pal`, `texel`, `light`, `npal`, `gain`, `opac`,
   `uv`, `o`, `main`, `Fluid`, `liquid`; `sprite`: `lq`, `tt`, `sd`, `pal`, `npal`,
   `opac`, `o`, `main`, `Sprite`, `sprite`; `mesh`: `v_p`, `v_n`, `v_col`, `v_base`,
-  `v_amb`, `v_sun`, `o`, `main`, `Mesh`, `mesh` and the `water_` functions; `surface`: the uniforms and functions of
+  `v_amb`, `v_sun`, `v_uv`, `v_dk`, `o`, `main`, `Mesh`, `mesh`, `textured` and the `water_` functions; `surface`: the uniforms and functions of
   `globe/globe.fs`, `Surface`, `surface`; both: anything starting `rg_`.
 - A file that does not assemble (missing include, unknown kind, `#version`)
   is told in the game's log when `rg.shader` runs; one that does not compile

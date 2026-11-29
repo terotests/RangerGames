@@ -9,8 +9,11 @@
 //! COLOR_0, JOINTS_0 / WEIGHTS_0, indices, materials' baseColorFactor,
 //! emissiveFactor and doubleSided, node TRS or matrix, skins, and animation
 //! channels for translation, rotation and scale with STEP, LINEAR and
-//! CUBICSPLINE samplers. Textures are not drawn (the engine's 3D is coloured
-//! per corner): a textured material shows its baseColorFactor.
+//! CUBICSPLINE samplers. A material's baseColorTexture is read with its
+//! TEXCOORD set: `Primitive::uv` and `image` (`Asset::images`, a file beside
+//! the model or embedded in it). rg.three meshes draw it per pixel; the 3D
+//! world (fiber.rs) colours its corners by it (`bake_textures`).
+//! KHR_texture_transform and the texture samplers' settings are not read.
 
 use rg_core::json::{self, Json};
 
@@ -144,6 +147,33 @@ pub struct Primitive {
     /// are a brush stroke's Catmull-Rom control points, not triangles (fiber.rs
     /// draws the stroke), Null for a mesh
     pub brush: Json,
+    /// each corner's place on the material's picture (0, 0 its top left), or
+    /// empty when the material has none
+    pub uv: Vec<[f32; 2]>,
+    /// the picture (`Asset::images`), when `uv` is set
+    pub image: Option<usize>,
+}
+
+/// A picture a material uses: a file beside the model (`uri`, relative to
+/// it) or bytes inside it (`bytes`, its MIME type in `mime`).
+pub struct Image {
+    pub uri: String,
+    pub bytes: Vec<u8>,
+    pub mime: String,
+}
+
+impl Image {
+    /// The file name ending for the picture's bytes ("png", "jpg", ...).
+    pub fn ext(&self) -> &'static str {
+        let m = self.mime.as_str();
+        if m.contains("jpeg") || self.bytes.starts_with(&[0xff, 0xd8]) {
+            "jpg"
+        } else if m.contains("webp") {
+            "webp"
+        } else {
+            "png"
+        }
+    }
 }
 
 pub struct Skin {
@@ -172,6 +202,8 @@ pub struct Asset {
     pub meshes: Vec<Vec<Primitive>>,
     pub skins: Vec<Skin>,
     pub clips: Vec<Clip>,
+    /// the materials' pictures
+    pub images: Vec<Image>,
     /// the default scene's root nodes
     pub roots: Vec<usize>,
     /// how many triangles the model has (all meshes)
@@ -346,6 +378,40 @@ pub fn parse(bytes: &[u8], side: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Ass
     }
     let rd = Reader { doc: &doc, buffers, accessors: doc.get("accessors").items(), views: doc.get("bufferViews").items() };
 
+    // pictures: textures[i].source is images[j]
+    let tex_src: Vec<Option<usize>> = doc.get("textures").items().iter().map(|t| match t.get("source") { Json::Num(i) => Some(i as usize), _ => None }).collect();
+    let mut images: Vec<Image> = Vec::new();
+    for im in doc.get("images").items().iter() {
+        let uri = im.get("uri").as_str();
+        let mut img = Image { uri: String::new(), bytes: Vec::new(), mime: im.get("mimeType").as_str() };
+        if let Some(p) = uri.find(";base64,") {
+            if img.mime.is_empty() {
+                img.mime = uri[5.min(p)..p].to_string();
+            }
+            img.bytes = base64(&uri[p + 8..]);
+        } else if !uri.is_empty() {
+            img.uri = uri;
+        } else if let Json::Num(v) = im.get("bufferView") {
+            let bv = rd.views.get(v as usize).cloned().unwrap_or(Json::Null);
+            if let Some(buf) = rd.buffers.get(bv.get("buffer").as_num(0.0) as usize) {
+                let start = bv.get("byteOffset").as_num(0.0) as usize;
+                let len = bv.get("byteLength").as_num(0.0) as usize;
+                if start <= buf.len() {
+                    img.bytes = buf[start..(start + len).min(buf.len())].to_vec();
+                }
+            }
+        }
+        images.push(img);
+    }
+    // a material's picture and its TEXCOORD set
+    let mat_tex: Vec<Option<(usize, usize)>> = doc.get("materials").items().iter().map(|m| {
+        let t = f(m, "pbrMetallicRoughness").get("baseColorTexture");
+        match t.get("index") {
+            Json::Num(i) => tex_src.get(i as usize).copied().flatten().filter(|&j| j < images.len()).map(|j| (j, t.get("texCoord").as_num(0.0) as usize)),
+            _ => None,
+        }
+    }).collect();
+
     // materials: (linear base colour, emissive, double sided, unlit)
     let mats: Vec<([f32; 4], [f32; 3], bool, bool, Json)> = doc.get("materials").items().iter().map(|m| {
         let pbr = f(m, "pbrMetallicRoughness");
@@ -448,7 +514,19 @@ pub fn parse(bytes: &[u8], side: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Ass
             }
             triangles += idx.len() / 3;
             let (toon, brush) = (extras.get("toon"), extras.get("brush"));
-            prims.push(Primitive { pos, nrm, col, joints, weights, tris: idx, emissive, double, unlit, toon, brush });
+            let mut uv = Vec::new();
+            let mut image = None;
+            if let Some((img, set)) = match p.get("material") { Json::Num(i) => mat_tex.get(i as usize).copied().flatten(), _ => None } {
+                let a = at.get(&format!("TEXCOORD_{}", set));
+                if !a.is_null() {
+                    let (tv, n) = rd.floats(a.as_num(0.0) as usize);
+                    if n >= 2 && tv.len() >= count * n {
+                        uv = (0..count).map(|i| [tv[i * n], tv[i * n + 1]]).collect();
+                        image = Some(img);
+                    }
+                }
+            }
+            prims.push(Primitive { pos, nrm, col, joints, weights, tris: idx, emissive, double, unlit, toon, brush, uv, image });
         }
         meshes.push(prims);
     }
@@ -551,7 +629,7 @@ pub fn parse(bytes: &[u8], side: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Ass
     if roots.is_empty() {
         roots = (0..count).filter(|&i| nodes[i].parent.is_none()).collect();
     }
-    let mut asset = Asset { nodes, meshes, skins, clips, roots, triangles, bound: ([0.0; 3], 0.0) };
+    let mut asset = Asset { nodes, meshes, skins, clips, images, roots, triangles, bound: ([0.0; 3], 0.0) };
     asset.bound = rest_bound(&asset);
     Ok(asset)
 }
@@ -620,6 +698,29 @@ impl Channel {
 /// clips: (clip index, time, weight). As three.js's PropertyMixer: each
 /// property is the weighted mix of the clips that animate it, and where the
 /// weights add up to less than 1 the rest is the model's own (rest) pose.
+/// Colours each textured corner by its picture (times the colour it has):
+/// for a drawing that is coloured per corner (the 3D world). `side` gives a
+/// picture file beside the model. Pictures that cannot be read (WebP, a
+/// progressive JPEG) leave the colours as they are.
+pub fn bake_textures(asset: &mut Asset, side: &dyn Fn(&str) -> Option<Vec<u8>>) {
+    let mut pics: Vec<Option<Option<crate::picture::Pic>>> = (0..asset.images.len()).map(|_| None).collect();
+    for mesh in asset.meshes.iter_mut() {
+        for p in mesh.iter_mut() {
+            let Some(img) = p.image else { continue };
+            if pics[img].is_none() {
+                let im = &asset.images[img];
+                let bytes = if im.bytes.is_empty() { side(&im.uri).unwrap_or_default() } else { im.bytes.clone() };
+                pics[img] = Some(crate::picture::decode(&bytes));
+            }
+            let Some(Some(pic)) = &pics[img] else { continue };
+            for (c, uv) in p.col.iter_mut().zip(p.uv.iter()) {
+                let s = pic.sample(uv[0] as f64, uv[1] as f64);
+                *c = [c[0] * to_linear(s[0] as f32), c[1] * to_linear(s[1] as f32), c[2] * to_linear(s[2] as f32)];
+            }
+        }
+    }
+}
+
 pub fn pose(asset: &Asset, mix: &[(usize, f32, f32)]) -> Vec<([f32; 3], [f32; 4], [f32; 3])> {
     let count = asset.nodes.len();
     // accumulated value and weight a node and property

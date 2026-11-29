@@ -27,6 +27,8 @@ pub const TEXTURE_WRAP_T: u32 = 0x2803;
 pub const LINEAR: i32 = 0x2601;
 pub const NEAREST: i32 = 0x2600;
 pub const CLAMP_TO_EDGE: i32 = 0x812F;
+pub const REPEAT: i32 = 0x2901;
+pub const LINEAR_MIPMAP_LINEAR: i32 = 0x2703;
 pub const BLEND: u32 = 0x0BE2;
 pub const DEPTH_TEST: u32 = 0x0B71;
 pub const STENCIL_TEST: u32 = 0x0B90;
@@ -60,8 +62,6 @@ pub const DEPTH24_STENCIL8: u32 = 0x88F0;
 pub const FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
 pub const TEXTURE_3D: u32 = 0x806F;
 pub const TEXTURE_WRAP_R: u32 = 0x8072;
-pub const REPEAT: i32 = 0x2901;
-pub const LINEAR_MIPMAP_LINEAR: i32 = 0x2703;
 pub const LINEAR_MIPMAP_NEAREST: i32 = 0x2701;
 pub const LESS: u32 = 0x0201;
 

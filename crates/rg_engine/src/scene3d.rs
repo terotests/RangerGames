@@ -28,6 +28,10 @@
 //!                                               // src: "rocks/eros.rgm" a baked mesh file instead of
 //!                                               // verts, tris and colors (`mesh_file`; part: which of
 //!                                               // its meshes, 0; a lod entry { px, part } takes another)
+//!                                               // or "models/wreck.glb" (.gltf) a glTF model at rest:
+//!                                               // its parts are its primitives by picture, each with
+//!                                               // its picture as `texture`;
+//!                                               // uvs: [u, v, ...] a corner's place on `texture`
 //!                             | "dust"         // as puffs with two numbers more a puff (seed, age 0…1):
 //!                                               // a few lumps turning round it and drifting apart with age
 //!                             | "puffs"        // soft round puffs facing the eye (smoke, a cloud):
@@ -79,6 +83,12 @@
 //!                                                        // (`btris`); elsewhere drawn sharp
 //!                      material: { shader, u },          // a game's mesh() hook per pixel (rg.shader kind
 //!                                                        // "mesh", shaders/README.md; `mtris`)
+//!                      texture: "img/rust.jpg",          // a picture on the mesh by its corners' places
+//!                                                        // (uvs, a mesh file's, a heightfield's 0..1);
+//!                                                        // GL hosts sample it per pixel (`mtris`), the
+//!                                                        // others colour each face by it (PNG, baseline
+//!                                                        // JPEG; picture.rs); "" takes it off (also "set")
+//!                      textureRepeat: [u, v],            // the places times these (1, 1): tiles the picture
 //!                      group })                          // objects of one group (a house) are sorted
 //!                                                        // as one thing by the group's middle, and by
 //!                                                        // layer only among themselves
@@ -141,7 +151,7 @@ fn norm(a: V3) -> V3 {
 }
 
 /// Floats a corner of `Scene::mtris`.
-pub const MSTRIDE: usize = 22;
+pub const MSTRIDE: usize = 27;
 /// Floats of `Scene::menv`.
 pub const MENV: usize = 24;
 
@@ -212,15 +222,44 @@ struct Mesh {
     /// itself stands round it, in 16 directions (see `horizon_light`); empty:
     /// the mesh casts no shadow on itself
     horizon: Vec<[u8; 16]>,
+    /// each corner's place on the object's picture (`Obj::texture`; 0, 0 its
+    /// top left, 1, 1 its bottom right, repeating past): from "mesh" `uvs`,
+    /// a mesh file ("RGM3", glTF) or a heightfield (0..1 across); empty: none
+    uvs: Vec<[f32; 2]>,
+    /// where the picture is not drawn per pixel (`Scene::bake_pictures`): the
+    /// picture's colour on each face, times the face's own; empty otherwise
+    tint: Vec<V3>,
 }
 
 impl Mesh {
     fn plain(verts: Vec<V3>, faces: Vec<Vec<usize>>) -> Mesh {
-        Mesh { verts, faces, cols: Vec::new(), glow: Vec::new(), horizon: Vec::new() }
+        Mesh { verts, faces, cols: Vec::new(), glow: Vec::new(), horizon: Vec::new(), uvs: Vec::new(), tint: Vec::new() }
     }
     /// face `f`'s colour and whether it is unlit, given the object's
     fn face_paint(&self, f: usize, color: V3, emissive: bool) -> (V3, bool) {
-        (*self.cols.get(f).unwrap_or(&color), emissive || *self.glow.get(f).unwrap_or(&false))
+        let c = *self.cols.get(f).unwrap_or(&color);
+        let c = match self.tint.get(f) {
+            Some(t) => [c[0] * t[0], c[1] * t[1], c[2] * t[2]],
+            None => c,
+        };
+        (c, emissive || *self.glow.get(f).unwrap_or(&false))
+    }
+    /// a picture's colour on each face (the mean of its corners' and its
+    /// middle's), `scale` times the corners' places on it
+    fn bake(&mut self, pic: &crate::picture::Pic, scale: [f64; 2]) {
+        self.tint = self.faces.iter().map(|f| {
+            let (mut s, mut mu, mut mv) = ([0.0; 3], 0.0, 0.0);
+            for &i in f.iter() {
+                let uv = self.uvs[i];
+                let (u, v) = (uv[0] as f64 * scale[0], uv[1] as f64 * scale[1]);
+                s = add(s, pic.sample(u, v));
+                mu += u;
+                mv += v;
+            }
+            let n = f.len().max(1) as f64;
+            s = add(s, pic.sample(mu / n, mv / n));
+            mul(s, 1.0 / (n + 1.0))
+        }).collect();
     }
 }
 
@@ -234,6 +273,10 @@ fn tri_mesh(a: &Json) -> Mesh {
     let glow_in: Vec<usize> = a.get("glow").items().iter().map(|x| x.as_num(-1.0)).filter(|x| *x >= 0.0).map(|x| x as usize).collect();
     let fallback = color(&a.get("color"), [0.8, 0.8, 0.8]);
     let mut m = Mesh::plain(verts, Vec::new());
+    let uv: Vec<f32> = a.get("uvs").items().iter().map(|x| x.as_num(0.0) as f32).collect();
+    if uv.len() == m.verts.len() * 2 && !uv.is_empty() {
+        m.uvs = uv.chunks_exact(2).map(|c| [c[0], c[1]]).collect();
+    }
     for (i, c) in t.chunks_exact(3).enumerate() {
         if c.iter().any(|&k| k >= m.verts.len()) {
             continue;
@@ -243,6 +286,11 @@ fn tri_mesh(a: &Json) -> Mesh {
             m.cols.push(cols_in.get(i).map(|x| color(x, fallback)).unwrap_or(fallback));
         }
         m.glow.push(glow_in.binary_search(&i).is_ok());
+    }
+    // (no glowing face: no list, so that a smooth mesh given in numbers takes the
+    // quick ways a baked one does)
+    if !m.glow.iter().any(|g| *g) {
+        m.glow.clear();
     }
     m
 }
@@ -254,16 +302,25 @@ fn tri_mesh(a: &Json) -> Mesh {
 /// has at most 65 536 corners, else u32), a colour r, g, b (u8) a triangle.
 /// "RGM2" has after each part's colours its horizons, 16 bytes a corner
 /// (`horizon_light`): the mesh then shadows itself from the sun.
+/// "RGM3" has a u32 of flags after the count of parts (1: horizons, 2: a
+/// place on the picture a corner, `Mesh::uvs`); a part with flag 2 has
+/// after its corners u, v (f32) a corner.
 /// A file that ends early gives the whole parts before the end.
 fn mesh_file(b: &[u8]) -> Vec<Mesh> {
     let mut out = Vec::new();
-    if b.len() < 8 || (&b[0..4] != b"RGM1" && &b[0..4] != b"RGM2") {
+    if b.len() < 8 || (&b[0..4] != b"RGM1" && &b[0..4] != b"RGM2" && &b[0..4] != b"RGM3") {
         return out;
     }
-    let shaded = &b[0..4] == b"RGM2";
     let u32_at = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as usize;
+    let flags = match &b[0..4] {
+        b"RGM2" => 1,
+        b"RGM3" if b.len() >= 12 => u32_at(8),
+        b"RGM3" => return out,
+        _ => 0,
+    };
+    let (shaded, mapped) = (flags & 1 != 0, flags & 2 != 0);
     let parts = u32_at(4).min(64);
-    let mut at = 8;
+    let mut at = if &b[0..4] == b"RGM3" { 12 } else { 8 };
     for _ in 0..parts {
         if at + 8 > b.len() {
             break;
@@ -271,7 +328,7 @@ fn mesh_file(b: &[u8]) -> Vec<Mesh> {
         let (nv, nt) = (u32_at(at), u32_at(at + 4));
         at += 8;
         let wide = nv > 65536;
-        let need = nv.saturating_mul(12).saturating_add(nt.saturating_mul(if wide { 12 } else { 6 })).saturating_add(nt.saturating_mul(3)).saturating_add(if shaded { nv.saturating_mul(16) } else { 0 });
+        let need = nv.saturating_mul(if mapped { 20 } else { 12 }).saturating_add(nt.saturating_mul(if wide { 12 } else { 6 })).saturating_add(nt.saturating_mul(3)).saturating_add(if shaded { nv.saturating_mul(16) } else { 0 });
         if need > b.len() - at {
             break;
         }
@@ -281,6 +338,11 @@ fn mesh_file(b: &[u8]) -> Vec<Mesh> {
         }).collect();
         at += nv * 12;
         let mut m = Mesh::plain(verts, Vec::with_capacity(nt));
+        if mapped {
+            let f = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+            m.uvs = (0..nv).map(|i| [f(at + i * 8), f(at + i * 8 + 4)]).collect();
+            at += nv * 8;
+        }
         let idx = at;
         at += nt * if wide { 12 } else { 6 };
         for t in 0..nt {
@@ -303,6 +365,51 @@ fn mesh_file(b: &[u8]) -> Vec<Mesh> {
         out.push(m);
     }
     out
+}
+
+/// A glTF model's meshes at rest, grouped by picture (`Scene::set_gltf`):
+/// a colour a face (the mean of its corners', linear to the engine's sRGB),
+/// the corners' places on the picture, and the picture's path.
+fn gltf_parts(asset: &crate::gltf::Asset, pics: &[String]) -> Vec<(Mesh, String)> {
+    let world = crate::gltf::world_matrices(asset, &crate::gltf::pose(asset, &[]));
+    let srgb = |c: f32| -> f64 {
+        let c = c.clamp(0.0, 1.0) as f64;
+        if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+    };
+    let mut groups: Vec<(Option<usize>, Mesh)> = Vec::new();
+    for (ni, node) in asset.nodes.iter().enumerate() {
+        let Some(mi) = node.mesh else { continue };
+        let Some(prims) = asset.meshes.get(mi) else { continue };
+        for p in prims.iter() {
+            if !p.brush.is_null() || p.pos.is_empty() {
+                continue;
+            }
+            let key = p.image.filter(|_| p.uv.len() == p.pos.len());
+            let gi = match groups.iter().position(|g| g.0 == key) {
+                Some(i) => i,
+                None => {
+                    groups.push((key, Mesh::plain(Vec::new(), Vec::new())));
+                    groups.len() - 1
+                }
+            };
+            let m = &mut groups[gi].1;
+            let base = m.verts.len();
+            for (k, v) in p.pos.iter().enumerate() {
+                let q = crate::gltf::transform_point(&world[ni], *v);
+                m.verts.push([q[0] as f64, q[1] as f64, q[2] as f64]);
+                if key.is_some() {
+                    m.uvs.push(p.uv[k]);
+                }
+            }
+            for t in p.tris.chunks_exact(3) {
+                m.faces.push(t.iter().map(|&i| base + i as usize).collect());
+                let c = t.iter().fold([0.0f32; 3], |a, &i| { let c = p.col[i as usize]; [a[0] + c[0], a[1] + c[1], a[2] + c[2]] });
+                m.cols.push([srgb(c[0] / 3.0), srgb(c[1] / 3.0), srgb(c[2] / 3.0)]);
+                m.glow.push(p.unlit);
+            }
+        }
+    }
+    groups.into_iter().map(|(k, m)| (m, k.and_then(|i| pics.get(i).cloned()).unwrap_or_default())).collect()
 }
 
 /// How much of the sun (unit `l`, towards it) reaches a corner with baked
@@ -494,6 +601,7 @@ fn heightfield(size: &[f64], heights: &[f64]) -> Mesh {
             verts.push([-w / 2.0 + w * i as f64 / nx as f64, y, -d / 2.0 + d * j as f64 / nz as f64]);
         }
     }
+    let uvs = (0..=nz).flat_map(|j| (0..=nx).map(move |i| [i as f32 / nx as f32, j as f32 / nz as f32])).collect();
     let mut faces = Vec::new();
     for j in 0..nz {
         for i in 0..nx {
@@ -512,7 +620,9 @@ fn heightfield(size: &[f64], heights: &[f64]) -> Mesh {
             }
         }
     }
-    Mesh::plain(verts, faces)
+    let mut m = Mesh::plain(verts, faces);
+    m.uvs = uvs;
+    m
 }
 
 fn label_shape(shape: &str) -> bool {
@@ -706,6 +816,13 @@ struct Obj {
     shader: String,
     /// material.u as "name=1;tint=1,0.5,0.2" (u_ + name in the GLSL)
     uniforms: String,
+    /// `texture`: a picture on the mesh by its corners' places (`Mesh::uvs`),
+    /// a path in the files ("" none)
+    texture: String,
+    /// `textureRepeat: [u, v]` (1, 1): the corners' places on the picture times these
+    uv_scale: [f64; 2],
+    /// the picture `mesh.tint` was baked from ("" none)
+    baked: String,
     /// Level of detail (lod.rs): the object's other forms, a coarser one each
     /// step (`lod: [{ px, shape, ... }]` or `detail: "auto"`). forms[i] is
     /// step i's mesh, except the step in use, whose mesh is `mesh` (its slot
@@ -737,12 +854,13 @@ struct Obj {
 }
 
 /// See `Scene::mgpu`.
-pub type GpuMesh = (String, String, u64, u64, std::rc::Rc<Vec<f32>>, std::rc::Rc<Vec<u32>>, [f32; GPU_VIEW]);
+pub type GpuMesh = (String, String, u64, u64, std::rc::Rc<Vec<f32>>, std::rc::Rc<Vec<u32>>, [f32; GPU_VIEW], String);
 
 /// Floats a corner of `Scene::mgpu`, in the mesh's own frame (sized, not
 /// turned): the place from its middle x y z, the smooth normal, the colour,
-/// then its 16 horizon bytes (`horizon_light`) in four floats' bits, 0 without.
-pub const GPU_STRIDE: usize = 13;
+/// its 16 horizon bytes (`horizon_light`) in four floats' bits, 0 without, then
+/// its place on the object's picture u, v (times `textureRepeat`; 0 without).
+pub const GPU_STRIDE: usize = 15;
 
 /// Floats of an `mgpu` mesh's view (rg_gl meshes.rs, mesh/mesh_gpu.vs's uniforms):
 /// 0 the view's rows times the turn (9), 9 the middle in view space (worked out in
@@ -751,8 +869,9 @@ pub const GPU_STRIDE: usize = 13;
 /// 1/z between dn and df, less the layer's bias), 17 the turn's rows (9), 26 the
 /// place, 29 the ambient light, 32 the strongest directional light's way in the
 /// mesh's frame and 1 when the mesh has horizons, 36 four directional lights:
-/// way, colour times intensity (zero where there are fewer).
-pub const GPU_VIEW: usize = 60;
+/// way, colour times intensity (zero where there are fewer), 60: 1 when the
+/// corners have places on a picture (the hook's `tex` and `dk`).
+pub const GPU_VIEW: usize = 61;
 
 /// (numbers for `mgpu`: objects and versions, never the same twice)
 static GPU_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -810,6 +929,9 @@ fn gpu_corners(o: &Obj) -> (Vec<f32>, Vec<u32>) {
             let b = if hz { [o.mesh.horizon[i][k * 4], o.mesh.horizon[i][k * 4 + 1], o.mesh.horizon[i][k * 4 + 2], o.mesh.horizon[i][k * 4 + 3]] } else { [0; 4] };
             out.push(f32::from_bits(u32::from_le_bytes(b)));
         }
+        let uv = if o.mesh.uvs.len() == nv { o.mesh.uvs[i] } else { [0.0; 2] };
+        out.push((uv[0] as f64 * o.uv_scale[0]) as f32);
+        out.push((uv[1] as f64 * o.uv_scale[1]) as f32);
     }
     (out, idx)
 }
@@ -871,6 +993,18 @@ impl Obj {
 }
 
 /// An object's `material: { shader, u }` into its shader name and uniforms.
+/// `texture` (a path in the game's folder, or absolute; "" none) and
+/// `textureRepeat: [u, v]` of an "add" or "set".
+fn read_texture(a: &Json, dir: &str, texture: &mut String, scale: &mut [f64; 2]) {
+    if let Json::Str(t) = a.get("texture") {
+        *texture = if t.is_empty() || t.starts_with('/') { t.clone() } else { rg_core::vfs::join(dir, &t) };
+    }
+    let r: Vec<f64> = a.get("textureRepeat").items().iter().map(|v| v.as_num(1.0)).collect();
+    if !r.is_empty() {
+        *scale = [r[0], r.get(1).copied().unwrap_or(r[0])];
+    }
+}
+
 fn read_material(a: &Json, shader: &mut String, uniforms: &mut String) {
     let m = a.get("material");
     if let Json::Obj(_) = m {
@@ -1340,6 +1474,10 @@ pub struct Scene {
     pub splats_ok: bool,
     /// the bytes of the mesh file (`src`) the next add reads (lib.rs reads them)
     pub mesh_bytes: Option<Vec<u8>>,
+    /// a glTF model's parts the next add reads (`set_gltf`), each with its picture
+    mesh_gltf: Option<Vec<(Mesh, String)>>,
+    /// textured meshes' pictures read on the CPU (`pictures_wanted`), None: unreadable
+    pics: std::collections::HashMap<String, Option<std::rc::Rc<crate::picture::Pic>>>,
     /// the bytes of the "splats" file the next add reads (lib.rs reads them)
     pub splat_bytes: Option<Vec<u8>>,
     /// the game's shaders (rg.shader): name and rg_shader key ("" when it failed)
@@ -1375,17 +1513,19 @@ pub struct Scene {
     /// the host draws meshes through a game's mesh() hook (rg.shader kind
     /// "mesh"; set by the engine every frame)
     pub mesh_ok: bool,
-    /// Meshes with a game's mesh() hook (`material: { shader }`, when
-    /// `mesh_ok`): 22 floats a corner, x, y, depth (as `tris`), the view
+    /// Meshes with a game's mesh() hook (`material: { shader }`) or a picture
+    /// (`texture`), when `mesh_ok`: 27 floats a corner, x, y, depth (as `tris`), the view
     /// depth z, the place in the world x, y, z, the normal x, y, z (unit,
     /// towards the eye's side), the engine's colour (lit, fogged) r, g, b, the
     /// object's own colour r, g, b, the light that is not the sun r, g, b and
-    /// the sun's light without caustics r, g, b (shaders/mesh/mesh.vs).
-    /// Solid: drawn with the scene's depth, before `tris`.
+    /// the sun's light without caustics r, g, b, the place on the picture
+    /// u, v (times `textureRepeat`) and what a unit of the object's colour
+    /// becomes on the screen there r, g, b (lit, fogged; 0 without a picture)
+    /// (shaders/mesh/mesh.vs). Solid: drawn with the scene's depth, before `tris`.
     pub mtris: Vec<f32>,
-    /// the hooks of `mtris`: rg_shader key, uniforms ("a=1;b=2,3"), first
-    /// corner and corners
-    pub mbatches: Vec<(String, String, usize, usize)>,
+    /// the hooks of `mtris`: rg_shader key ("" the engine's own), uniforms
+    /// ("a=1;b=2,3"), first corner, corners and the picture's path ("" none)
+    pub mbatches: Vec<(String, String, usize, usize, String)>,
     /// what every hook gets (MENV floats): the eye x, y, z, the water's time,
     /// water 0/1, its surface, colour r, g, b, absorb r, g, b, scatter, the
     /// sun's way x, y, z, its colour r, g, b, the sky r, g, b, caustics,
@@ -1588,6 +1728,8 @@ impl Scene {
             splats_ok: false,
             splat_bytes: None,
             mesh_bytes: None,
+            mesh_gltf: None,
+            pics: Default::default(),
             shaders: Vec::new(),
             tris: Vec::new(),
             eye: None,
@@ -1736,6 +1878,9 @@ impl Scene {
                     },
                     shader: String::new(),
                     uniforms: String::new(),
+                    texture: String::new(),
+                    uv_scale: [1.0, 1.0],
+                    baked: String::new(),
                     forms: Vec::new(),
                     lod_px: Vec::new(),
                     lod_at: 0,
@@ -1748,13 +1893,20 @@ impl Scene {
                 };
                 let mut o = o;
                 // a baked mesh file: the object's mesh is one of its parts
-                let mut parts: Vec<Option<Mesh>> = self.mesh_bytes.take().map(|b| mesh_file(&b)).unwrap_or_default().into_iter().map(Some).collect();
+                // (a glTF model: its parts are its primitives by picture, each with its picture)
+                let (meshes, pics): (Vec<Mesh>, Vec<String>) = match self.mesh_gltf.take() {
+                    Some(g) => g.into_iter().unzip(),
+                    None => self.mesh_bytes.take().map(|b| mesh_file(&b)).unwrap_or_default().into_iter().map(|m| (m, String::new())).unzip(),
+                };
+                let mut parts: Vec<Option<Mesh>> = meshes.into_iter().map(Some).collect();
                 if shape == "mesh" && !parts.is_empty() {
                     let k = a.get("part").as_num(0.0).max(0.0) as usize;
                     if let Some(m) = parts.get_mut(k).and_then(|m| m.take()) {
                         o.mesh = m;
+                        o.texture = pics.get(k).cloned().unwrap_or_default();
                     }
                 }
+                read_texture(a, &self.dir, &mut o.texture, &mut o.uv_scale);
                 lod_forms(&mut o, a, &shape, &size, &mut parts);
                 if o.burst.is_none() && o.splats.is_none() {
                     read_material(a, &mut o.shader, &mut o.uniforms);
@@ -1794,6 +1946,7 @@ impl Scene {
                         sp.set(a);
                     } else if o.burst.is_none() {
                         read_material(a, &mut o.shader, &mut o.uniforms);
+                        read_texture(a, &self.dir, &mut o.texture, &mut o.uv_scale);
                     }
                     if let Some(l) = o.label.as_mut() {
                         l.set(a);
@@ -2082,6 +2235,7 @@ impl Scene {
             }
         }
         self.pick_lods(w, h);
+        self.bake_pictures();
         if self.eyes_only {
             return;
         }
@@ -2109,6 +2263,7 @@ impl Scene {
             return;
         }
         let (w, h) = eye.size();
+        self.bake_pictures();
         self.eye = Some(eye);
         self.draw_view(out, w, h);
         self.eye = None;
@@ -2453,6 +2608,79 @@ impl Scene {
         self.shaders.push((name.to_string(), key.to_string()));
     }
 
+    /// A glTF model (`rg.three("add", { shape: "mesh", src: "x.glb" })`, lib.rs
+    /// reads it) for the next add: its parts are its primitives as they stand
+    /// at rest, those with one picture together, in the file's order;
+    /// `pics[i]` is image i's path in the files.
+    pub fn set_gltf(&mut self, asset: &crate::gltf::Asset, pics: &[String]) {
+        self.mesh_gltf = Some(gltf_parts(asset, pics));
+    }
+
+    /// Whether an object's picture is drawn on it (it has one and its corners'
+    /// places on it).
+    /// The picture bound for a hooked object ("" none): one drawn by its corners'
+    /// places, and any `texture` of an object with a game's hook (the hook
+    /// samples `rg_tex` by places of its own, as a rock does from three sides).
+    fn hook_picture<'a>(&self, o: &'a Obj) -> &'a str {
+        if Self::textured(o) || (!o.texture.is_empty() && !self.shader_key(&o.shader).is_empty()) { o.texture.as_str() } else { "" }
+    }
+
+    fn textured(o: &Obj) -> bool {
+        !o.texture.is_empty() && !o.mesh.uvs.is_empty() && o.mesh.uvs.len() == o.mesh.verts.len()
+    }
+
+    /// Whether the host draws an object per pixel through a mesh() hook (the
+    /// game's, or the engine's own for a picture): see `mtris`.
+    fn hooked(&self, o: &Obj) -> bool {
+        // (an object out of focus is drawn apart, without hooks: `btris`)
+        self.mesh_ok && o.opacity >= 1.0 && !(self.blur_ok && o.blur > 0.0) && (!self.shader_key(&o.shader).is_empty() || Self::textured(o))
+    }
+
+    /// The pictures to read on the CPU (lib.rs, before `render`): those of
+    /// textured objects the host does not draw per pixel, not read yet.
+    pub fn pictures_wanted(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for o in self.objs.iter() {
+            if Self::textured(o) && !self.hooked(o) && !self.pics.contains_key(&o.texture) && !out.contains(&o.texture) {
+                out.push(o.texture.clone());
+            }
+        }
+        out
+    }
+
+    /// A picture read on the CPU (None: it could not be).
+    pub fn add_picture(&mut self, path: &str, pic: Option<crate::picture::Pic>) {
+        self.pics.insert(path.to_string(), pic.map(std::rc::Rc::new));
+    }
+
+    /// A picture changed in the files (dev reload): read again when needed.
+    pub fn forget_picture(&mut self, path: &str) {
+        if self.pics.remove(path).is_some() {
+            for o in self.objs.iter_mut().filter(|o| o.baked == path) {
+                o.baked.clear();
+            }
+        }
+    }
+
+    /// Textured objects the host does not draw per pixel get their picture's
+    /// colour on each face (`Mesh::tint`); those it does, none.
+    fn bake_pictures(&mut self) {
+        let want: Vec<bool> = self.objs.iter().map(|o| Self::textured(o) && !self.hooked(o)).collect();
+        for (o, want) in self.objs.iter_mut().zip(want) {
+            if want {
+                if o.baked != o.texture || o.mesh.tint.len() != o.mesh.faces.len() {
+                    if let Some(Some(pic)) = self.pics.get(&o.texture) {
+                        o.mesh.bake(pic, o.uv_scale);
+                        o.baked = o.texture.clone();
+                    }
+                }
+            } else if !o.mesh.tint.is_empty() {
+                o.mesh.tint.clear();
+                o.baked.clear();
+            }
+        }
+    }
+
     fn shader_key(&self, name: &str) -> &str {
         if name.is_empty() {
             return "";
@@ -2638,6 +2866,7 @@ impl Scene {
             return;
         }
         let (w, h) = eye.size();
+        self.bake_pictures();
         self.eye = Some(eye);
         self.render_gl(w, h, true);
         self.eye = None;
@@ -2652,7 +2881,7 @@ impl Scene {
         let mut tris: Vec<f32> = Vec::new();
         let mut ptris: Vec<f32> = Vec::new();
         let mut mtris: Vec<f32> = Vec::new();
-        let mut mbatches: Vec<(String, String, usize, usize)> = Vec::new();
+        let mut mbatches: Vec<(String, String, usize, usize, String)> = Vec::new();
         // (a VR eye takes only triangles: its smooth meshes are lit at the corners)
         let phong = self.unified && self.eye.is_none() && self.water.is_none();
         let mut plights: Vec<f32> = Vec::new();
@@ -2920,8 +3149,9 @@ impl Scene {
             // mesh/mesh_gpu.vs), so a turning rock costs the CPU nothing a frame.
             if self.mesh_gpu && o.smooth && !o.mesh.faces.is_empty() && !o.double && o.opacity >= 1.0 && !o.wsurf && !o.emissive
                 && o.mesh.glow.is_empty() && o.shiny <= 0.0 && o.env <= 0.0 && self.fog.is_none() && self.water.is_none()
-                && !blurred && !o.shader.is_empty() && !self.shader_key(&o.shader).is_empty() && self.plain_light() {
+                && !blurred && self.hooked(o) && self.plain_light() {
                 let mkey = self.shader_key(&o.shader);
+                let pic = self.hook_picture(o);
                 let mut g = o.gpu.borrow_mut();
                 if g.id == 0 {
                     g.id = gpu_serial();
@@ -2929,7 +3159,7 @@ impl Scene {
                 // (what the kept corners come from: size, colour, the mesh)
                 let sum = o.mesh.verts.iter().fold(0.0, |a, v| a + v[0] + 2.0 * v[1] + 3.0 * v[2]);
                 let key = vec![o.scale[0], o.scale[1], o.scale[2], o.color[0], o.color[1], o.color[2], o.mesh.verts.len() as f64,
-                    o.mesh.faces.len() as f64, o.mesh.cols.len() as f64, o.mesh.horizon.len() as f64, sum];
+                    o.mesh.faces.len() as f64, o.mesh.cols.len() as f64, o.mesh.horizon.len() as f64, sum, o.mesh.uvs.len() as f64, o.uv_scale[0], o.uv_scale[1]];
                 if g.key != key {
                     let (verts, idx) = gpu_corners(o);
                     g.verts = std::rc::Rc::new(verts);
@@ -2979,7 +3209,10 @@ impl Scene {
                     let d = norm(l.pos);
                     put(32, &[dot(d, col[0]), dot(d, col[1]), dot(d, col[2]), 1.0]);
                 }
-                self.mgpu.push((mkey.to_string(), o.uniforms.clone(), g.id, g.version, g.verts.clone(), g.idx.clone(), view));
+                if Self::textured(o) {
+                    view[60] = 1.0;
+                }
+                self.mgpu.push((mkey.to_string(), o.uniforms.clone(), g.id, g.version, g.verts.clone(), g.idx.clone(), view, pic.to_string()));
                 drawn += o.mesh.faces.len();
                 continue;
             }
@@ -2996,7 +3229,7 @@ impl Scene {
                 let sl = sunl.unwrap_or([0.0; 3]);
                 let sum = o.mesh.verts.iter().fold(0.0, |a, v| a + v[0] + 2.0 * v[1] + 3.0 * v[2]);
                 let key = vec![o.rot[0], o.rot[1], o.rot[2], o.wy, o.scale[0], o.scale[1], o.scale[2], o.color[0], o.color[1], o.color[2],
-                    if o.emissive { 1.0 } else { 0.0 }, world.len() as f64, o.mesh.faces.len() as f64, o.mesh.cols.len() as f64, o.mesh.horizon.len() as f64, sum, sl[0], sl[1], sl[2]];
+                    if o.emissive { 1.0 } else { 0.0 }, world.len() as f64, o.mesh.faces.len() as f64, o.mesh.cols.len() as f64, o.mesh.horizon.len() as f64, sum, sl[0], sl[1], sl[2], o.mesh.tint.iter().fold(o.mesh.tint.len() as f64, |a, t| a + t[0] + 2.0 * t[1] + 3.0 * t[2])];
                 if kept.0 != key {
                     let mut vn = vec![[0.0; 3]; world.len()];
                     let mut vc = vec![[0.0; 3]; world.len()];
@@ -3034,16 +3267,34 @@ impl Scene {
             // a smooth corner's light is the same for every face round it (shiny
             // glints aside, which use the corner too): worked out once
             let mut vlit: Vec<Option<V3>> = vec![None; vn.len()];
-            let mut vhook: Vec<Option<[f32; 18]>> = vec![None; vn.len()];
+            let mut vhook: Vec<Option<[f32; 23]>> = vec![None; vn.len()];
             // a game's mesh() hook (rg.shader kind "mesh")
             let mkey = if self.mesh_ok && !o.shader.is_empty() && !blurred { self.shader_key(&o.shader) } else { "" };
+            // (a picture: the engine's own hook draws it when the game has none)
+            let hook = self.hooked(o);
+            let tex = Self::textured(o) && hook;
+            let mtex = if hook { self.hook_picture(o) } else { "" };
+            // a corner's place on the picture and what a unit of the object's colour
+            // becomes on the screen there (lit, through the fog): the hook's `dk`
+            let extra = |i: usize, nn: V3, p: V3, unlit: bool, sun_k: f64| -> [f32; 5] {
+                if !tex {
+                    return [0.0; 5];
+                }
+                let uv = o.mesh.uvs[i];
+                let dk = if unlit {
+                    sub(self.fogged_at([1.0; 3], p), self.fogged_at([0.0; 3], p))
+                } else {
+                    sub(self.fogged_at(self.shade_sunlit(nn, p, [1.0; 3], 0.0, cam, o.env, sun_k), p), self.fogged_at(self.shade_sunlit(nn, p, [0.0; 3], 0.0, cam, o.env, sun_k), p))
+                };
+                [(uv[0] as f64 * o.uv_scale[0]) as f32, (uv[1] as f64 * o.uv_scale[1]) as f32, dk[0] as f32, dk[1] as f32, dk[2] as f32]
+            };
             // A smooth, solid, lit mesh (a rock of 20 000 triangles): a corner goes to the
             // screen and gets its light once, not once for each triangle round it, and a
             // triangle that faces the eye with all of it in front of the near plane is
             // written straight out. The rest (cut by the near plane, the back of a
             // double mesh) goes the general way below, with the same result.
             let fast = !vn.is_empty() && o.opacity >= 1.0 && !o.wsurf && self.water.is_none() && !o.emissive && o.mesh.glow.is_empty()
-                && (!mkey.is_empty() || !phong || !vsun.is_empty());
+                && (hook || !phong || !vsun.is_empty());
             let mut vscr: Vec<Option<V3>> = vec![None; if fast { world.len() } else { 0 }];
             let mut vfin: Vec<Option<[f32; 3]>> = vec![None; if fast { world.len() } else { 0 }];
             for (fi, face) in o.mesh.faces.iter().enumerate() {
@@ -3078,7 +3329,7 @@ impl Scene {
                                 || q[0][0].min(q[1][0]).min(q[2][0]) > w || q[0][1].min(q[1][1]).min(q[2][1]) > h {
                                 continue;
                             }
-                            if !mkey.is_empty() {
+                            if hook {
                                 let start = mtris.len() / MSTRIDE;
                                 for (k, &i) in face.iter().enumerate() {
                                     let corner = match vhook[i] {
@@ -3087,10 +3338,11 @@ impl Scene {
                                             let (p, nn, base) = (world[i], vn[i], vc[i]);
                                             let col = self.fogged_at(self.shade_sunlit(nn, p, base, o.shiny, cam, o.env, sun_at(i)), p);
                                             let (rest, sun, _) = self.light_parts(nn, p, 0.0, cam, o.env);
-                                            let mut v = [0f32; 18];
+                                            let mut v = [0f32; 23];
                                             for (j, x) in [p, nn, col, base, rest, mul(sun, sun_at(i))].iter().flatten().enumerate() {
                                                 v[j] = *x as f32;
                                             }
+                                            v[18..].copy_from_slice(&extra(i, nn, p, false, sun_at(i)));
                                             vhook[i] = Some(v);
                                             v
                                         }
@@ -3099,8 +3351,8 @@ impl Scene {
                                     mtris.extend_from_slice(&corner);
                                 }
                                 match mbatches.last_mut() {
-                                    Some(bt) if bt.0 == mkey && bt.1 == o.uniforms && bt.2 + bt.3 == start => bt.3 += 3,
-                                    _ => mbatches.push((mkey.to_string(), o.uniforms.clone(), start, 3)),
+                                    Some(bt) if bt.0 == mkey && bt.1 == o.uniforms && bt.4 == mtex && bt.2 + bt.3 == start => bt.3 += 3,
+                                    _ => mbatches.push((mkey.to_string(), o.uniforms.clone(), start, 3, mtex.to_string())),
                                 }
                             } else {
                                 for (k, &i) in face.iter().enumerate() {
@@ -3162,12 +3414,12 @@ impl Scene {
                     continue;
                 }
                 let (fc, unlit) = o.mesh.face_paint(fi, o.color, o.emissive);
-                if !mkey.is_empty() && o.opacity >= 1.0 {
+                if hook {
                     // per pixel by the hook (see `mtris`); a face cut by the near plane is
                     // cut here with its corners' values, so it keeps the hook (a sheet of
                     // water the eye floats in always has such faces)
                     let flip = if dot(norm(cross(sub(b, a), sub(c, a))), towards) > 0.0 { -1.0 } else { 1.0 };
-                    let corner: Vec<[f32; 18]> = face.iter().map(|&i| {
+                    let corner: Vec<[f32; 23]> = face.iter().map(|&i| {
                         // (a smooth corner seen from its front is the same for every face round it)
                         if flip > 0.0 {
                             if let Some(Some(v)) = vhook.get(i) {
@@ -3181,10 +3433,11 @@ impl Scene {
                             _ => self.fogged_at(if unlit { base } else { self.shade_sunlit(nn, p, base, o.shiny, cam, o.env, sun_at(i)) }, p),
                         };
                         let (rest, sun) = if unlit { ([1.0; 3], [0.0; 3]) } else { let (r, s, _) = self.light_parts(nn, p, 0.0, cam, o.env); (r, mul(s, sun_at(i))) };
-                        let mut v = [0f32; 18];
+                        let mut v = [0f32; 23];
                         for (k, x) in [p, nn, col, base, rest, sun].iter().flatten().enumerate() {
                             v[k] = *x as f32;
                         }
+                        v[18..].copy_from_slice(&extra(i, nn, p, unlit, sun_at(i)));
                         if flip > 0.0 && i < vhook.len() {
                             vhook[i] = Some(v);
                         }
@@ -3194,7 +3447,7 @@ impl Scene {
                         (pts, corner)
                     } else {
                         let mut cp: Vec<V3> = Vec::with_capacity(face.len() + 2);
-                        let mut cc: Vec<[f32; 18]> = Vec::with_capacity(face.len() + 2);
+                        let mut cc: Vec<[f32; 23]> = Vec::with_capacity(face.len() + 2);
                         for i in 0..view.len() {
                             let j = (i + 1) % view.len();
                             let (pa, pb) = (view[i], view[j]);
@@ -3205,8 +3458,8 @@ impl Scene {
                             if (pa[2] >= near) != (pb[2] >= near) {
                                 let t = (near - pa[2]) / (pb[2] - pa[2]);
                                 cp.push(add(pa, mul(sub(pb, pa), t)));
-                                let mut v = [0f32; 18];
-                                for k in 0..18 {
+                                let mut v = [0f32; 23];
+                                for k in 0..23 {
                                     v[k] = corner[i][k] + (corner[j][k] - corner[i][k]) * t as f32;
                                 }
                                 cc.push(v);
@@ -3224,8 +3477,8 @@ impl Scene {
                     }
                     let cnt = (pts.len() - 2) * 3;
                     match mbatches.last_mut() {
-                        Some(bt) if bt.0 == mkey && bt.1 == o.uniforms && bt.2 + bt.3 == start => bt.3 += cnt,
-                        _ => mbatches.push((mkey.to_string(), o.uniforms.clone(), start, cnt)),
+                        Some(bt) if bt.0 == mkey && bt.1 == o.uniforms && bt.4 == mtex && bt.2 + bt.3 == start => bt.3 += cnt,
+                        _ => mbatches.push((mkey.to_string(), o.uniforms.clone(), start, cnt, mtex.to_string())),
                     }
                     drawn += 1;
                     continue;
@@ -3625,7 +3878,7 @@ mod mesh_tests {
         sc.render(&mut out, 400.0, 400.0);
         assert_eq!(sc.mtris.len(), 2 * 3 * MSTRIDE);
         assert_eq!(sc.tris.len(), plain - 2 * 3 * 6);
-        assert_eq!(sc.mbatches, vec![("sea#1".to_string(), "glow=2;tint=1,0.5,0".to_string(), 0, 6)]);
+        assert_eq!(sc.mbatches, vec![("sea#1".to_string(), "glow=2;tint=1,0.5,0".to_string(), 0, 6, String::new())]);
         assert_eq!(sc.menv.len(), MENV);
         // eye, the water's time, water on, its surface
         assert_eq!(&sc.menv[..6], &[0.0, 0.0, 10.0, 1.5, 1.0, 2.0]);
@@ -3640,6 +3893,228 @@ mod mesh_tests {
             assert!(c[19] > 0.0 && c[21] > c[19] * 1.2, "{:?}", c);
             assert!(c[16] > 0.0 && c[18] > c[16] * 1.2, "{:?}", c);
         }
+    }
+
+    /// A square facing the camera, its left half of the picture's left (u 0..0.5).
+    fn textured_square(extra: &str) -> Scene {
+        let mut sc = Scene::new();
+        sc.dir = "/games/t".into();
+        sc.command("camera", &rg_core::json::parse(r#"{ "x": 0, "y": 0, "z": 10, "lookAt": [0, 0, 0] }"#));
+        sc.command("light", &rg_core::json::parse(r#"{ "id": "amb", "type": "ambient", "intensity": 1 }"#));
+        sc.command("add", &rg_core::json::parse(&format!(r##"{{ "id": "sq", "shape": "mesh", "color": "#ffffff",
+            "verts": [-1,-1,0, 1,-1,0, 1,1,0, -1,1,0], "tris": [0,1,2, 0,2,3], "uvs": [0,1, 0.5,1, 0.5,0, 0,0],
+            "texture": "img/pic.png" {} }}"##, extra)));
+        sc.gl = true;
+        sc
+    }
+
+    #[test]
+    fn a_kept_mesh_takes_its_picture_and_places_to_the_gpu() {
+        // smooth, solid, plain light: kept on the GPU, by the engine's own hook, with its places
+        let mut sc = textured_square(r#", "smooth": true, "textureRepeat": [2, 3]"#);
+        sc.mesh_ok = true;
+        sc.mesh_gpu = true;
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        assert!(sc.mtris.is_empty() && sc.mgpu.len() == 1, "{} {}", sc.mtris.len(), sc.mgpu.len());
+        let g = &sc.mgpu[0];
+        assert_eq!((g.0.as_str(), g.7.as_str(), g.6[60]), ("", "/games/t/img/pic.png", 1.0));
+        let uv: Vec<(f32, f32)> = g.4.chunks_exact(GPU_STRIDE).map(|c| (c[13], c[14])).collect();
+        assert_eq!(uv, vec![(0.0, 3.0), (1.0, 3.0), (1.0, 0.0), (0.0, 0.0)]);
+        // a game's hook and a picture without places (a rock: the hook finds its own):
+        // the picture is bound, the hook's `tex` and `dk` stay off
+        let mut sc = Scene::new();
+        sc.dir = "/games/t".into();
+        sc.command("light", &rg_core::json::parse(r#"{ "id": "amb", "type": "ambient", "intensity": 1 }"#));
+        sc.command("add", &rg_core::json::parse(r##"{ "id": "r", "shape": "mesh", "smooth": true, "texture": "img/rock.png",
+            "verts": [-1,-1,0, 1,-1,0, 1,1,0, -1,1,0], "tris": [0,1,2, 0,2,3], "material": { "shader": "rock" } }"##));
+        sc.command("camera", &rg_core::json::parse(r#"{ "x": 0, "y": 0, "z": 10, "lookAt": [0, 0, 0] }"#));
+        sc.gl = true;
+        sc.mesh_ok = true;
+        sc.set_shader("rock", "rock#1");
+        for gpu in [true, false] {
+            sc.mesh_gpu = gpu;
+            sc.render(&mut DrawStream::new(), 400.0, 400.0);
+            if gpu {
+                assert_eq!((sc.mgpu[0].0.as_str(), sc.mgpu[0].7.as_str(), sc.mgpu[0].6[60]), ("rock#1", "/games/t/img/rock.png", 0.0));
+            } else {
+                assert_eq!(sc.mbatches[0].4, "/games/t/img/rock.png");
+                assert!(sc.mtris.chunks_exact(MSTRIDE).all(|c| c[22..27] == [0.0; 5]));
+            }
+        }
+        // without a hook of the game's a picture without places is not drawn
+        let mut sc = Scene::new();
+        sc.command("add", &rg_core::json::parse(r##"{ "id": "r", "shape": "mesh", "smooth": true, "texture": "img/rock.png",
+            "verts": [-1,-1,0, 1,-1,0, 1,1,0, -1,1,0], "tris": [0,1,2, 0,2,3] }"##));
+        sc.gl = true;
+        sc.mesh_ok = true;
+        sc.mesh_gpu = true;
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        assert!(sc.mgpu.is_empty() && sc.mbatches.is_empty());
+    }
+
+    #[test]
+    fn a_textured_mesh_goes_to_the_engines_hook_with_its_places_on_the_picture() {
+        let mut sc = textured_square(r#", "textureRepeat": [2, 3]"#);
+        sc.mesh_ok = true;
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        assert!(sc.tris.is_empty());
+        assert_eq!(sc.mbatches, vec![(String::new(), String::new(), 0, 6, "/games/t/img/pic.png".to_string())]);
+        // drawn per pixel: nothing to read on the CPU
+        assert!(sc.pictures_wanted().is_empty());
+        let mut seen = Vec::new();
+        for c in sc.mtris.chunks_exact(MSTRIDE) {
+            seen.push((c[22], c[23]));
+            // a white object: its colour on the screen is what a unit of colour becomes
+            for k in 0..3 {
+                assert!(c[24 + k] > 0.1 && (c[24 + k] - c[10 + k]).abs() < 1e-4, "{:?}", c);
+            }
+        }
+        // the corners' places times textureRepeat
+        assert!(seen.contains(&(1.0, 0.0)) && seen.contains(&(0.0, 3.0)), "{:?}", seen);
+        // the same with a game's hook: its batch has the picture too
+        let mut sc = textured_square(r#", "material": { "shader": "sea" }"#);
+        sc.mesh_ok = true;
+        sc.set_shader("sea", "sea#1");
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        assert_eq!(sc.mbatches[0].0, "sea#1");
+        assert_eq!(sc.mbatches[0].4, "/games/t/img/pic.png");
+        // a mesh without uvs has no picture
+        let mut sc = Scene::new();
+        sc.command("add", &rg_core::json::parse(r#"{ "id": "a", "shape": "box", "texture": "x.png" }"#));
+        sc.gl = true;
+        sc.mesh_ok = true;
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        assert!(sc.mtris.is_empty());
+    }
+
+    #[test]
+    fn without_the_hook_a_picture_colours_the_faces() {
+        let mut sc = textured_square("");
+        assert_eq!(sc.pictures_wanted(), vec!["/games/t/img/pic.png".to_string()]);
+        // the picture: red where the square's places are (u 0..0.5, and past its left edge), blue elsewhere
+        let png = crate::picture::tests::png_rgb(16, 4, |x, _| if (9..15).contains(&x) { [0, 0, 255] } else { [255, 0, 0] });
+        sc.add_picture("/games/t/img/pic.png", crate::picture::decode(&png));
+        assert!(sc.pictures_wanted().is_empty());
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        assert!(sc.mtris.is_empty());
+        assert_eq!(sc.tris.len(), 2 * 3 * 6);
+        for c in sc.tris.chunks_exact(6) {
+            assert!(c[3] > 0.5 && c[4] < 0.05 && c[5] < 0.05, "{:?}", c);
+        }
+        // a picture that cannot be read leaves the colours as they were
+        let mut sc = textured_square("");
+        sc.add_picture("/games/t/img/pic.png", None);
+        assert!(sc.pictures_wanted().is_empty());
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        assert!(sc.tris.chunks_exact(6).all(|c| c[3] > 0.9 && c[5] > 0.9));
+        // the painter too
+        let mut sc = textured_square("");
+        sc.gl = false;
+        sc.add_picture("/games/t/img/pic.png", crate::picture::decode(&png));
+        let mut out = DrawStream::new();
+        sc.render(&mut out, 400.0, 400.0);
+        assert_eq!(sc.objs[0].mesh.tint.len(), 2);
+        assert!(sc.objs[0].mesh.tint.iter().all(|t| t[0] > 0.99 && t[2] < 0.01), "{:?}", sc.objs[0].mesh.tint);
+        // a host that draws it per pixel: the tint goes
+        sc.gl = true;
+        sc.mesh_ok = true;
+        sc.render(&mut out, 400.0, 400.0);
+        assert!(sc.objs[0].mesh.tint.is_empty());
+    }
+
+    #[test]
+    fn a_mesh_file_with_places_on_a_picture() {
+        // RGM3, flag 2: one triangle with uvs
+        let mut f = b"RGM3".to_vec();
+        f.extend_from_slice(&1u32.to_le_bytes());
+        f.extend_from_slice(&2u32.to_le_bytes());
+        f.extend_from_slice(&3u32.to_le_bytes());
+        f.extend_from_slice(&1u32.to_le_bytes());
+        for v in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0] {
+            f.extend_from_slice(&v.to_le_bytes());
+        }
+        for i in [0u16, 1, 2] {
+            f.extend_from_slice(&i.to_le_bytes());
+        }
+        f.extend_from_slice(&[255, 128, 0]);
+        let ms = mesh_file(&f);
+        assert_eq!(ms.len(), 1);
+        assert_eq!(ms[0].verts.len(), 3);
+        assert_eq!(ms[0].uvs, vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0]]);
+        assert_eq!(ms[0].faces, vec![vec![0, 1, 2]]);
+        // cut short: nothing
+        assert!(mesh_file(&f[..f.len() - 4]).is_empty());
+        // a heightfield's places run 0..1 across it
+        let hf = heightfield(&[2.0, 2.0, 2.0, 2.0], &[1.0; 9]);
+        assert_eq!(hf.uvs.len(), 9);
+        assert_eq!((hf.uvs[0], hf.uvs[8]), ([0.0, 0.0], [1.0, 1.0]));
+    }
+
+    #[test]
+    fn a_gltf_model_becomes_parts_by_picture() {
+        // two triangles with a picture (embedded), one without
+        let mut bin: Vec<u8> = Vec::new();
+        for v in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [0.0f32, 1.0, 1.0, 1.0, 0.0, 0.0] {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        let png = crate::picture::tests::png_rgb(2, 2, |_, _| [0, 255, 0]);
+        let img_at = bin.len();
+        bin.extend_from_slice(&png);
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        let json = format!(r#"{{ "asset": {{ "version": "2.0" }}, "scene": 0, "scenes": [{{ "nodes": [0, 1] }}],
+            "nodes": [{{ "mesh": 0 }}, {{ "mesh": 1, "translation": [5, 0, 0] }}],
+            "meshes": [{{ "primitives": [{{ "attributes": {{ "POSITION": 0, "TEXCOORD_0": 1 }}, "material": 0 }}] }},
+                       {{ "primitives": [{{ "attributes": {{ "POSITION": 0 }}, "material": 1 }}] }}],
+            "materials": [{{ "pbrMetallicRoughness": {{ "baseColorTexture": {{ "index": 0 }} }} }},
+                          {{ "pbrMetallicRoughness": {{ "baseColorFactor": [1, 0, 0, 1] }} }}],
+            "textures": [{{ "source": 0 }}], "images": [{{ "bufferView": 2, "mimeType": "image/png" }}],
+            "buffers": [{{ "byteLength": {} }}],
+            "bufferViews": [{{ "buffer": 0, "byteOffset": 0, "byteLength": 36 }}, {{ "buffer": 0, "byteOffset": 36, "byteLength": 24 }},
+                            {{ "buffer": 0, "byteOffset": {}, "byteLength": {} }}],
+            "accessors": [{{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }},
+                          {{ "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2" }}] }}"#, bin.len(), img_at, png.len());
+        let mut js = json.into_bytes();
+        while js.len() % 4 != 0 {
+            js.push(b' ');
+        }
+        let mut glb = b"glTF".to_vec();
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&((12 + 8 + js.len() + 8 + bin.len()) as u32).to_le_bytes());
+        glb.extend_from_slice(&(js.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+        glb.extend_from_slice(&js);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x004E4942u32.to_le_bytes());
+        glb.extend_from_slice(&bin);
+        let asset = crate::gltf::parse(&glb, &|_| None).unwrap();
+        assert_eq!(asset.images.len(), 1);
+        assert_eq!(asset.images[0].bytes, png);
+        assert_eq!(asset.images[0].ext(), "png");
+        assert_eq!(asset.meshes[0][0].uv.len(), 3);
+        assert_eq!(asset.meshes[0][0].image, Some(0));
+        assert!(asset.meshes[1][0].uv.is_empty());
+        let mut sc = Scene::new();
+        sc.set_gltf(&asset, &["/g/m.glb#0.png".to_string()]);
+        sc.command("add", &rg_core::json::parse(r#"{ "id": "m", "shape": "mesh", "src": "m.glb" }"#));
+        assert_eq!(sc.objs[0].texture, "/g/m.glb#0.png");
+        assert_eq!(sc.objs[0].mesh.uvs, vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0]]);
+        // part 1: the untextured one, red (linear 1 is sRGB 1), moved by its node
+        sc.set_gltf(&asset, &["/g/m.glb#0.png".to_string()]);
+        sc.command("add", &rg_core::json::parse(r#"{ "id": "n", "shape": "mesh", "src": "m.glb", "part": 1 }"#));
+        let o = &sc.objs[1];
+        assert!(o.texture.is_empty() && o.mesh.uvs.is_empty());
+        assert_eq!(o.mesh.verts[1], [6.0, 0.0, 0.0]);
+        assert!((o.mesh.cols[0][0] - 1.0).abs() < 1e-6 && o.mesh.cols[0][1].abs() < 1e-6);
+        // the 3D world colours the corners by the picture instead
+        let mut a = crate::gltf::parse(&glb, &|_| None).unwrap();
+        crate::gltf::bake_textures(&mut a, &|_| None);
+        let c = a.meshes[0][0].col[0];
+        assert!(c[1] > 0.9 && c[0] < 0.05 && c[2] < 0.05, "{:?}", c);
     }
 
     #[test]
