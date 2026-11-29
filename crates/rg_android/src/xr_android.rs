@@ -14,6 +14,12 @@
 //                      swapchain image; 1 drawn, 0 waiting (not shown), -1 the
 //                      headset ended the app
 //   xrStop()           lets go of everything
+//   mirrorWant()       (any thread) someone watches: copy the left eye small,
+//                      a few times a second, for mirrorTake (rg.remote's
+//                      view.mjpg, Remote.java)
+//   mirrorTake()       (any thread) the newest copy: 8 bytes width and height
+//                      (big-endian i32s), then RGBA rows from the top; null
+//                      when there is no new one
 
 #[cfg(target_os = "android")]
 mod quest {
@@ -71,6 +77,166 @@ mod quest {
 
     const VIEW: xr::ViewConfigurationType = xr::ViewConfigurationType::PRIMARY_STEREO;
 
+    // ---- the mirror: the left eye, small, for a watcher on another screen ----
+    // While someone watches (mirrorWant within the last 1.5 s) every 18th
+    // frame (4 a second at 72 Hz) the left eye's image is scaled down on the
+    // GPU into a texture of its own (one blit) and read into a pixel buffer
+    // with a fence; a later frame maps it once the GPU is done, so the game
+    // thread never waits for the GPU. JPEG and the network are Java's
+    // (Remote.java), on threads of their own.
+    #[link(name = "GLESv3")]
+    extern "C" {
+        fn glBlitFramebuffer(sx0: i32, sy0: i32, sx1: i32, sy1: i32, dx0: i32, dy0: i32, dx1: i32, dy1: i32, mask: u32, filter: u32);
+        fn glReadPixels(x: i32, y: i32, w: i32, h: i32, fmt: u32, ty: u32, px: *mut c_void);
+        fn glMapBufferRange(t: u32, off: isize, len: isize, access: u32) -> *mut c_void;
+        fn glUnmapBuffer(t: u32) -> u8;
+        fn glFenceSync(cond: u32, flags: u32) -> *const c_void;
+        fn glClientWaitSync(sync: *const c_void, flags: u32, timeout: u64) -> u32;
+        fn glDeleteSync(sync: *const c_void);
+        fn glGenBuffers(n: i32, out: *mut u32);
+        fn glDeleteBuffers(n: i32, b: *const u32);
+        fn glBindBuffer(t: u32, b: u32);
+        fn glBufferData(t: u32, size: isize, data: *const c_void, usage: u32);
+        fn glGenTextures(n: i32, out: *mut u32);
+        fn glDeleteTextures(n: i32, t: *const u32);
+        fn glBindTexture(t: u32, tex: u32);
+        fn glTexImage2D(t: u32, level: i32, ifmt: i32, w: i32, h: i32, border: i32, fmt: u32, ty: u32, px: *const c_void);
+        fn glTexParameteri(t: u32, p: u32, v: i32);
+        fn glGenFramebuffers(n: i32, out: *mut u32);
+        fn glDeleteFramebuffers(n: i32, f: *const u32);
+        fn glBindFramebuffer(t: u32, f: u32);
+        fn glFramebufferTexture2D(t: u32, att: u32, tt: u32, tex: u32, level: i32);
+    }
+    const MIRROR_W: i32 = 480;
+    const MIRROR_EVERY: u64 = 18;
+
+    #[derive(Default)]
+    struct Mirror {
+        fbo: u32,
+        tex: u32,
+        pbo: [u32; 2],
+        fence: [usize; 2],
+        size: [(i32, i32); 2],
+        w: i32,
+        h: i32,
+        srgb: bool,
+        frames: u64,
+        next: usize,
+    }
+
+    impl Mirror {
+        /// a copy the GPU has finished: to the watchers
+        fn collect(&mut self) {
+            for k in 0..2 {
+                if self.fence[k] == 0 {
+                    continue;
+                }
+                let f = self.fence[k] as *const c_void;
+                let r = unsafe { glClientWaitSync(f, 0, 0) };
+                // ALREADY_SIGNALED, CONDITION_SATISFIED
+                if r != 0x911A && r != 0x911C {
+                    continue;
+                }
+                unsafe { glDeleteSync(f) };
+                self.fence[k] = 0;
+                let (w, h) = self.size[k];
+                let n = (w * h * 4) as usize;
+                unsafe {
+                    glBindBuffer(0x88EB, self.pbo[k]); // PIXEL_PACK_BUFFER
+                    let p = glMapBufferRange(0x88EB, 0, n as isize, 0x0001); // MAP_READ_BIT
+                    if !p.is_null() {
+                        let mut out = Vec::with_capacity(8 + n);
+                        out.extend_from_slice(&w.to_be_bytes());
+                        out.extend_from_slice(&h.to_be_bytes());
+                        out.extend_from_slice(std::slice::from_raw_parts(p as *const u8, n));
+                        glUnmapBuffer(0x88EB);
+                        if let Ok(mut m) = super::MIRROR.lock() {
+                            m.frame = Some(out);
+                        }
+                    }
+                    glBindBuffer(0x88EB, 0);
+                }
+            }
+        }
+
+        /// whether this frame copies an eye (someone watches, and it is time)
+        fn due(&mut self) -> bool {
+            self.frames += 1;
+            if self.frames % MIRROR_EVERY != 0 {
+                return false;
+            }
+            super::MIRROR.lock().map(|m| m.wanted.map(|t| t.elapsed().as_millis() < 1500).unwrap_or(false)).unwrap_or(false)
+        }
+
+        /// the eye's framebuffer (w × h of it drawn) scaled into the mirror and
+        /// read into a pixel buffer, top row first
+        fn capture(&mut self, eye_fbo: u32, w: i32, h: i32, srgb: bool) {
+            let k = self.next;
+            if self.fence[k] != 0 {
+                return; // the GPU is still on the last one
+            }
+            let (mw, mh) = (MIRROR_W, ((MIRROR_W as i64 * h as i64 / w.max(1) as i64) as i32).max(1));
+            unsafe {
+                if self.fbo == 0 {
+                    glGenFramebuffers(1, &mut self.fbo);
+                    glGenBuffers(2, self.pbo.as_mut_ptr());
+                }
+                if self.tex == 0 || (mw, mh) != (self.w, self.h) || srgb != self.srgb {
+                    if self.tex != 0 {
+                        glDeleteTextures(1, &self.tex);
+                    }
+                    glGenTextures(1, &mut self.tex);
+                    glBindTexture(0x0DE1, self.tex);
+                    // the eye's own kind, so that the blit moves the bytes unchanged
+                    let ifmt = if srgb { GL_SRGB8_ALPHA8 } else { GL_RGBA8 } as i32;
+                    glTexImage2D(0x0DE1, 0, ifmt, mw, mh, 0, 0x1908, 0x1401, std::ptr::null());
+                    glTexParameteri(0x0DE1, 0x2801, 0x2601); // MIN_FILTER LINEAR
+                    glTexParameteri(0x0DE1, 0x2800, 0x2601);
+                    glBindTexture(0x0DE1, 0);
+                    glBindFramebuffer(0x8D40, self.fbo);
+                    glFramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, self.tex, 0);
+                    for b in self.pbo {
+                        glBindBuffer(0x88EB, b);
+                        glBufferData(0x88EB, (mw * mh * 4) as isize, std::ptr::null(), 0x88E1); // STREAM_READ
+                    }
+                    glBindBuffer(0x88EB, 0);
+                    self.w = mw;
+                    self.h = mh;
+                    self.srgb = srgb;
+                }
+                // flipped on the way: row 0 of the mirror is the top of the view
+                glBindFramebuffer(0x8CA8, eye_fbo); // READ
+                glBindFramebuffer(0x8CA9, self.fbo); // DRAW
+                glBlitFramebuffer(0, 0, w, h, 0, mh, mw, 0, 0x4000, 0x2601);
+                glBindFramebuffer(0x8CA8, self.fbo);
+                glBindBuffer(0x88EB, self.pbo[k]);
+                glReadPixels(0, 0, mw, mh, 0x1908, 0x1401, std::ptr::null_mut());
+                glBindBuffer(0x88EB, 0);
+                glBindFramebuffer(0x8D40, 0);
+                self.fence[k] = glFenceSync(0x9117, 0) as usize; // SYNC_GPU_COMMANDS_COMPLETE
+            }
+            self.size[k] = (mw, mh);
+            self.next = 1 - k;
+        }
+
+        fn free(&mut self) {
+            unsafe {
+                for k in 0..2 {
+                    if self.fence[k] != 0 {
+                        glDeleteSync(self.fence[k] as *const c_void);
+                    }
+                }
+                if self.fbo != 0 {
+                    glDeleteFramebuffers(1, &self.fbo);
+                    glDeleteBuffers(2, self.pbo.as_ptr());
+                }
+                if self.tex != 0 {
+                    glDeleteTextures(1, &self.tex);
+                }
+            }
+        }
+    }
+
     struct Eye {
         chain: xr::Swapchain<xr::OpenGlEs>,
         fbos: Vec<u32>,
@@ -116,6 +282,7 @@ mod quest {
         running: bool,
         events: xr::EventDataBuffer,
         last: Option<xr::Time>,
+        mirror: Mirror,
     }
 
     fn err<E: std::fmt::Display>(what: &str) -> impl FnOnce(E) -> String + '_ {
@@ -300,7 +467,7 @@ mod quest {
                     grip: grip_action.create_space(&session, p, xr::Posef::IDENTITY).map_err(err("grip space"))?,
                 });
             }
-            let q = Quest { _activity: activity, instance, session, waiter, stream, space, head, blend, eyes, srgb, act, hands, running: false, events: xr::EventDataBuffer::new(), last: None };
+            let q = Quest { _activity: activity, instance, session, waiter, stream, space, head, blend, eyes, srgb, act, hands, running: false, events: xr::EventDataBuffer::new(), last: None, mirror: Mirror::default() };
             q.tune();
             Ok(q)
         }
@@ -465,6 +632,9 @@ mod quest {
                 None => 11.1,
             };
             self.last = Some(t);
+            // a copy of an eye the GPU has finished, to the watchers
+            self.mirror.collect();
+            let mirror_now = self.mirror.due();
             let _ = self.session.sync_actions(&[(&self.act.set).into()]);
             let (vflags, views) = self.session.locate_views(VIEW, t, &self.space).map_err(err("views"))?;
             // no tracking for this frame (the headset just put on, the room not found
@@ -567,6 +737,9 @@ mod quest {
                     if self.srgb {
                         rg_gl::gl::enable(GL_FRAMEBUFFER_SRGB_EXT);
                     }
+                    if i == 0 && mirror_now {
+                        self.mirror.capture(fbo, w, h, self.srgb);
+                    }
                 }
                 eye.chain.release_image().map_err(err("release"))?;
             }
@@ -593,6 +766,7 @@ mod quest {
 
     impl Drop for Quest {
         fn drop(&mut self) {
+            self.mirror.free();
             for e in &self.eyes {
                 for f in &e.fbos {
                     rg_gl::gl::delete_framebuffer(*f);
@@ -600,6 +774,36 @@ mod quest {
                 rg_gl::gl::delete_renderbuffer(e.depth);
             }
         }
+    }
+}
+
+/// the mirror between the game thread (which copies an eye) and Remote.java's
+/// threads (which ask for it and take it)
+#[cfg(target_os = "android")]
+struct MirrorShared {
+    wanted: Option<std::time::Instant>,
+    frame: Option<Vec<u8>>,
+}
+#[cfg(target_os = "android")]
+static MIRROR: std::sync::Mutex<MirrorShared> = std::sync::Mutex::new(MirrorShared { wanted: None, frame: None });
+
+/// Someone watches the headset's view (any thread): the eye is copied for 1.5 s.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_fi_rangergames_Engine_mirrorWant(_env: JNIEnv, _c: JClass) {
+    if let Ok(mut m) = MIRROR.lock() {
+        m.wanted = Some(std::time::Instant::now());
+    }
+}
+
+/// The newest copy of the eye (any thread), or null: width, height, RGBA.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_fi_rangergames_Engine_mirrorTake<'a>(env: JNIEnv<'a>, _c: JClass) -> jni::sys::jbyteArray {
+    let f = MIRROR.lock().ok().and_then(|mut m| m.frame.take());
+    match f {
+        Some(b) => env.byte_array_from_slice(&b).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut()),
+        None => std::ptr::null_mut(),
     }
 }
 

@@ -57,10 +57,36 @@
     this.ch.postMessage({ k: "again" });
   };
 
+  // after the host painted a frame (host.js frameTime): while a page asks for
+  // the view, 4 times a second, the visible canvases scaled into one JPEG,
+  // in the same task as the painting (a WebGL canvas is still readable then)
+  RgRemote.prototype.afterPaint = function (layers, view, dpr) {
+    if (!this.on || !this.viewWanted || Date.now() - this.viewWanted > 1500) return;
+    var now = Date.now();
+    if (now - (this.viewAt || 0) < 250) return;
+    this.viewAt = now;
+    // the game's part of the canvases (the page round it, e.g. the phone frame, left out)
+    var k = dpr || 1, v = view || { scale: 1, x: 0, y: 0, w: 0, h: 0 };
+    var sx = v.x * k, sy = v.y * k, sw = v.w * v.scale * k, sh = v.h * v.scale * k;
+    if (!(sw > 0 && sh > 0)) return;
+    var w = 480, h = Math.max(1, Math.round(w * sh / sw));
+    var c = this.viewCanvas || (this.viewCanvas = document.createElement("canvas"));
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    var g = c.getContext("2d");
+    g.fillStyle = "#000"; g.fillRect(0, 0, w, h);
+    for (var j = 0; j < layers.length; j++) {
+      var l = layers[j];
+      if (l && l.width > 0 && l.style.visibility !== "hidden") { try { g.drawImage(l, sx, sy, sw, sh, 0, 0, w, h); } catch (e) { } }
+    }
+    try { this.ch.postMessage({ k: "frame", url: c.toDataURL("image/jpeg", 0.7) }); } catch (e) { }
+  };
+
   RgRemote.prototype.count = function () { return Object.keys(this.pages).length; };
 
   RgRemote.prototype.receive = function (m) {
     if (!m || !this.on || !m.c) return;
+    // the page shows the game's view (on Android: view.mjpg, the headset's eye)
+    if (m.k === "view") { this.viewWanted = Date.now(); return; }
     var known = !!this.pages[m.c];
     this.pages[m.c] = Date.now();
     if (!known) this.emit({ type: "open", id: m.c, clients: this.count() });

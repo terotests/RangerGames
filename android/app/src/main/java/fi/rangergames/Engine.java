@@ -97,4 +97,10 @@ final class Engine {
 
     /** Lets go of OpenXR. */
     static native void xrStop();
+
+    /** (any thread) Someone watches the headset's view: the left eye is copied small, 4 a second, for 1.5 s. */
+    static native void mirrorWant();
+
+    /** (any thread) The newest copy: width and height (big-endian ints), then RGBA rows from the top; null when none is new. */
+    static native byte[] mirrorTake();
 }

@@ -3,6 +3,7 @@ package fi.rangergames;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.util.Log;
 
 import org.json.JSONObject;
@@ -17,6 +18,7 @@ import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Map;
@@ -36,6 +38,10 @@ import java.util.concurrent.TimeUnit;
  *   GET  /CODE/events    Server-Sent Events: one "hello" with the client's
  *                        number, then every rg.remote.send() as a message
  *   POST /CODE/send?c=N  the body is a message to the game
+ *   GET  /CODE/view.mjpg the headset's view (the left eye, small, 4 a
+ *                        second) as Motion JPEG, which an <img> shows; only
+ *                        while someone watches does the game copy the eye
+ *                        (crates/rg_android/src/xr_android.rs, the mirror)
  *
  * CODE is four digits kept in the app's settings, so the address stays the
  * same from start to start and a phone on the same network that does not
@@ -189,6 +195,9 @@ final class Remote {
             } else if (path.equals(base + "/events") && method.equals("GET")) {
                 events(s);
                 return;
+            } else if (path.equals(base + "/view.mjpg") && method.equals("GET")) {
+                view(s);
+                return;
             } else if (path.equals(base + "/send") && method.equals("POST")) {
                 byte[] body = new byte[Math.max(0, Math.min(length, 65536))];
                 int off = 0, n;
@@ -258,6 +267,86 @@ final class Remote {
                 emit(new JSONObject().put("type", "leave").put("id", c.id).put("clients", clients.size()));
             } catch (Exception ignored) {
             }
+        }
+    }
+
+    // ---- the headset's view ----
+
+    private final Object viewLock = new Object();
+    private byte[] jpeg;
+    private int jpegSeq;
+    private int watchers;
+    private Thread copier;
+
+    /** Asks the game for the eye while anyone watches and makes JPEGs of it. */
+    private void copy() {
+        Bitmap bm = null;
+        ByteArrayOutputStream jo = new ByteArrayOutputStream(64 * 1024);
+        while (true) {
+            synchronized (viewLock) {
+                if (watchers == 0 || server == null) { copier = null; return; }
+            }
+            Engine.mirrorWant();
+            byte[] f = null;
+            try { f = Engine.mirrorTake(); } catch (Throwable t) { /* no headset */ }
+            if (f != null && f.length > 8) {
+                int w = ((f[0] & 255) << 24) | ((f[1] & 255) << 16) | ((f[2] & 255) << 8) | (f[3] & 255);
+                int h = ((f[4] & 255) << 24) | ((f[5] & 255) << 16) | ((f[6] & 255) << 8) | (f[7] & 255);
+                if (w > 0 && h > 0 && f.length >= 8 + w * h * 4) {
+                    if (bm == null || bm.getWidth() != w || bm.getHeight() != h) bm = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                    // ARGB_8888 is R, G, B, A in memory, as GL reads it
+                    bm.copyPixelsFromBuffer(ByteBuffer.wrap(f, 8, w * h * 4));
+                    jo.reset();
+                    bm.compress(Bitmap.CompressFormat.JPEG, 70, jo);
+                    synchronized (viewLock) {
+                        jpeg = jo.toByteArray();
+                        jpegSeq++;
+                        viewLock.notifyAll();
+                    }
+                }
+            }
+            try { Thread.sleep(120); } catch (InterruptedException e) { return; }
+        }
+    }
+
+    /** One watcher's Motion JPEG stream; holds this thread until it goes. */
+    private void view(Socket s) throws Exception {
+        OutputStream o = s.getOutputStream();
+        o.write(("HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=rgframe\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        o.flush();
+        s.setSoTimeout(0);
+        synchronized (viewLock) {
+            watchers++;
+            if (copier == null) {
+                copier = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        copy();
+                    }
+                }, "rg-remote-view");
+                copier.setDaemon(true);
+                copier.start();
+            }
+        }
+        int seen = -1;
+        try {
+            while (server != null && !s.isClosed()) {
+                byte[] j;
+                synchronized (viewLock) {
+                    if (jpegSeq == seen) viewLock.wait(2000);
+                    if (jpegSeq == seen || jpeg == null) continue;
+                    j = jpeg;
+                    seen = jpegSeq;
+                }
+                o.write(("--rgframe\r\nContent-Type: image/jpeg\r\nContent-Length: " + j.length + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                o.write(j);
+                o.write("\r\n".getBytes(StandardCharsets.UTF_8));
+                o.flush();
+            }
+        } catch (Exception ignored) {
+        } finally {
+            synchronized (viewLock) { watchers--; }
+            try { s.close(); } catch (IOException ignored) { }
         }
     }
 

@@ -842,6 +842,8 @@
   };
 
   Host.prototype.frameTime = function (t0, nums) {
+    // rg.remote: a page that shows the game's view gets these canvases, bottom first
+    if (this.remote) this.remote.afterPaint(this.glhost ? [this.glhost.canvas, this.canvas] : [this.gl3d && this.gl3d.ok ? this.gl3d.canvas : null, this.canvas3d, this.canvas], this.view, this.dpr);
     var ms = performance.now() - t0;
     this.frameMs = this.frameMs * 0.95 + ms * 0.05;
     if (DEBUG && (this.frames++ % 15 === 0)) {

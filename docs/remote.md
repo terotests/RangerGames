@@ -67,6 +67,17 @@ const send = (obj) => sendRaw(JSON.stringify(obj));
 drops for a moment; the game hears `open` again and can resend what a new
 page needs (a map, the settings).
 
+## The game's view
+
+A page can show what the player sees, with no work in the game:
+
+| host | how |
+|---|---|
+| Android in VR (Quest) | `<img src="view.mjpg">`: the left eye, 480 px wide, 4 frames a second, as Motion JPEG. While someone watches, every 18th headset frame scales the eye down on the GPU (one blit) and reads it through a pixel buffer and a fence, so the game thread never waits for the GPU; the JPEG is made on Remote.java's thread. Nobody watching: nothing is copied. |
+| web | the page posts `{ k: "view", c: ID }` on the channel at least every 1.5 s and gets `{ k: "frame", url }` (a JPEG data URL of the game's canvases) 4 times a second |
+
+A phone or tablet app outside VR has no copy yet (view.mjpg sends nothing).
+
 ## Frame budget
 
 The game thread only queues a line per `send`; the sockets have threads of
