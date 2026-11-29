@@ -714,10 +714,73 @@ struct Obj {
     lod_r: f64,
     /// how far past a limit the size must go before the step changes (0.15)
     lod_margin: f64,
+    /// a new number whenever `mesh` is replaced (a new heightfield, a level of
+    /// detail): `cache` is for one mesh
+    gen: u64,
+    /// the corners in the world and a ball round them, kept while the object
+    /// neither moves nor changes: a reef of still corals is placed once, not
+    /// twice a frame (each eye), and a coral out of view is left out by its ball
+    cache: Option<Box<WorldCache>>,
     /// a smooth mesh's corners kept from frame to frame while nothing they come from
     /// changes (render_gl): the key (turn, scale, colour, mesh, the sun's way), the
     /// normals, the colours and the sun reaching each corner (`horizon_light`)
     corners: std::cell::RefCell<(Vec<f64>, Vec<V3>, Vec<V3>, Vec<f64>)>,
+}
+
+/// An object's world corners and the ball round them (`Obj::cache`).
+struct WorldCache {
+    /// gen, visible, emissive, pos, rot, scale, wy, color
+    key: [f64; 16],
+    world: Vec<V3>,
+    /// the ball round the corners: its middle and reach
+    centre: V3,
+    radius: f64,
+}
+
+static MESH_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+fn next_gen() -> u64 {
+    MESH_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+impl Obj {
+    fn cache_key(&self) -> [f64; 16] {
+        [self.gen as f64, if self.visible { 1.0 } else { 0.0 }, if self.emissive { 1.0 } else { 0.0 },
+         self.pos[0], self.pos[1], self.pos[2], self.rot[0], self.rot[1], self.rot[2],
+         self.scale[0], self.scale[1], self.scale[2], self.wy, self.color[0], self.color[1], self.color[2]]
+    }
+
+    /// `cache` brought up to date (only when something about it changed)
+    fn refresh_cache(&mut self) {
+        if !self.visible || self.opacity <= 0.0 {
+            return;
+        }
+        let key = self.cache_key();
+        if self.cache.as_ref().map_or(false, |c| c.key == key) {
+            return;
+        }
+        let (sx, cx) = self.rot[0].sin_cos();
+        let (sy, cy) = self.rot[1].sin_cos();
+        let (sz, cz) = self.rot[2].sin_cos();
+        let (sw, cw) = self.wy.sin_cos();
+        let world: Vec<V3> = self.mesh.verts.iter().map(|v| {
+            let p = [v[0] * self.scale[0], v[1] * self.scale[1], v[2] * self.scale[2]];
+            let p = [p[0] * cz - p[1] * sz, p[0] * sz + p[1] * cz, p[2]];
+            let p = [p[0] * cy + p[2] * sy, p[1], -p[0] * sy + p[2] * cy];
+            let p = [p[0], p[1] * cx - p[2] * sx, p[1] * sx + p[2] * cx];
+            let p = if self.wy != 0.0 { [p[0] * cw + p[2] * sw, p[1], -p[0] * sw + p[2] * cw] } else { p };
+            add(p, self.pos)
+        }).collect();
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for p in world.iter() {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        let centre = if world.is_empty() { self.pos } else { mul(add(lo, hi), 0.5) };
+        let radius = world.iter().map(|p| { let d = sub(*p, centre); dot(d, d) }).fold(0.0, f64::max).sqrt();
+        self.cache = Some(Box::new(WorldCache { key, world, centre, radius }));
+    }
 }
 
 /// An object's `material: { shader, u }` into its shader name and uniforms.
@@ -1503,6 +1566,8 @@ impl Scene {
                     lod_at: 0,
                     lod_r: 0.0,
                     lod_margin: a.get("lodMargin").as_num(0.15).clamp(0.0, 0.9),
+                    gen: next_gen(),
+                    cache: None,
                     corners: Default::default(),
                 };
                 let mut o = o;
@@ -1563,6 +1628,7 @@ impl Scene {
                         if !a.get("heights").is_null() {
                             let hs: Vec<f64> = a.get("heights").items().iter().map(|v| v.as_num(0.0)).collect();
                             o.mesh = heightfield(size, &hs);
+                            o.gen = next_gen();
                         }
                     }
                 }
@@ -2321,6 +2387,7 @@ impl Scene {
                 std::mem::swap(&mut o.mesh, &mut o.forms[o.lod_at]);
                 std::mem::swap(&mut o.mesh, &mut o.forms[step]);
                 o.lod_at = step;
+                o.gen = next_gen();
             }
         }
     }
@@ -2439,23 +2506,18 @@ impl Scene {
             let d = sub(p, cam);
             [dot(d, r), dot(d, u), dot(d, f)]
         };
-        // the objects' corners in the world, once
-        let worlds: Vec<Vec<V3>> = self.objs.iter().map(|o| {
+        // the objects' corners in the world: kept from the last time unless the object moved or changed
+        for o in self.objs.iter_mut() {
+            o.refresh_cache();
+        }
+        let empty: Vec<V3> = Vec::new();
+        // how fast the clearest colour fades in the water (1/m), for leaving out what is too far to see
+        let water_k = self.water.as_ref().map(|w| (0..3).map(|i| w.absorb[i] + w.scatter).fold(f64::MAX, f64::min)).filter(|k| *k > 1e-3);
+        let worlds: Vec<&Vec<V3>> = self.objs.iter().map(|o| {
             if !o.visible || o.opacity <= 0.0 {
-                return Vec::new();
+                return &empty;
             }
-            let (sx, cx) = o.rot[0].sin_cos();
-            let (sy, cy) = o.rot[1].sin_cos();
-            let (sz, cz) = o.rot[2].sin_cos();
-            let (sw, cw) = o.wy.sin_cos();
-            o.mesh.verts.iter().map(|v| {
-                let p = [v[0] * o.scale[0], v[1] * o.scale[1], v[2] * o.scale[2]];
-                let p = [p[0] * cz - p[1] * sz, p[0] * sz + p[1] * cz, p[2]];
-                let p = [p[0] * cy + p[2] * sy, p[1], -p[0] * sy + p[2] * cy];
-                let p = [p[0], p[1] * cx - p[2] * sx, p[1] * sx + p[2] * cx];
-                let p = if o.wy != 0.0 { [p[0] * cw + p[2] * sw, p[1], -p[0] * sw + p[2] * cw] } else { p };
-                add(p, o.pos)
-            }).collect()
+            o.cache.as_ref().map_or(&empty, |c| &c.world)
         }).collect();
         // depth: 1/z between DN and DF, fitted to the shapes in view so that
         // the whole depth buffer goes to them: a small ship close to the eye
@@ -2602,6 +2664,28 @@ impl Scene {
                         sparks.extend_from_slice(&[p[0] as f32, p[1] as f32, dz, (rgb[0] * m) as f32, (rgb[1] * m) as f32, (rgb[2] * m) as f32]);
                     }
                 });
+            }
+            // a mesh wholly outside the view (behind the eye or past an edge of
+            // the picture): none of its faces would be drawn
+            let cache = match o.cache.as_ref() {
+                Some(c) => c,
+                None => continue,
+            };
+            if !o.mesh.faces.is_empty() && cache.radius > 0.0 {
+                let c = to_view(cache.centre);
+                let rad = cache.radius * 1.01 + 1e-6;
+                let out = |a: f64, b: f64| a / (1.0 + b * b).sqrt() > rad;
+                let (l, rr, t, bt) = (cx / focal, (w - cx) / focal, cy / focal, (h - cy) / focal);
+                if c[2] + rad < near || out(c[0] - rr * c[2], rr) || out(-c[0] - l * c[2], l) || out(c[1] - t * c[2], t) || out(-c[1] - bt * c[2], bt) {
+                    continue;
+                }
+                // under water: so far off that the water has taken all of its light
+                // (under a thousandth left in every colour, the water's own glow in its place)
+                if let (Some(k), false) = (water_k, o.wsurf) {
+                    if (dot(c, c).sqrt() - rad) * k > 7.0 {
+                        continue;
+                    }
+                }
             }
             // smooth meshes: a normal and a colour a corner, the area-weighted
             // mean of the faces round it (the colours: plain mean); and a baked
