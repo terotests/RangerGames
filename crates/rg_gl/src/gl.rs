@@ -20,6 +20,7 @@ pub const VERTEX_SHADER: u32 = 0x8B31;
 pub const FRAGMENT_SHADER: u32 = 0x8B30;
 pub const TEXTURE_2D: u32 = 0x0DE1;
 pub const TEXTURE0: u32 = 0x84C0;
+pub const TEXTURE1: u32 = 0x84C1;
 pub const RGBA: u32 = 0x1908;
 pub const RGBA8: u32 = 0x8058;
 pub const TEXTURE_MIN_FILTER: u32 = 0x2801;

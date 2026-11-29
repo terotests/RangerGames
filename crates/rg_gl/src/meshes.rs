@@ -7,7 +7,8 @@
 //! compile is told in the game's log, and its faces take the engine's own
 //! `mesh/mesh.glsl` (the colour worked out at the corners). A batch with a
 //! picture (rg.three `texture`) has it bound as `rg_tex`, repeating, with
-//! mipmaps.
+//! mipmaps; a GPU mesh's normal map (`normalMap`) as `rg_ntex`, its scale in
+//! `rg_bump` (0: none).
 //!
 //! Smooth solid meshes come instead with their corners for the GPU
 //! (scene3d.rs `mgpu`): kept here in buffers of their own, sent again only
@@ -92,6 +93,8 @@ struct GProg {
     frame: [i32; 9],
     /// multiview: each view's `MV_U` (empty for one view)
     mv: Vec<i32>,
+    /// rg_ntex rg_bump: the normal map and its scale
+    bump: [i32; 2],
 }
 
 /// A multiview program's uniforms for view v (`name[v]`; the lights `rg_ls[v * 40]`).
@@ -196,10 +199,11 @@ fn compile_with(vs_path: &str, fs_path: &str, mv: bool) -> Result<u32, String> {
 /// instanced draw each: a school of fish is one call, not seventy.
 fn group_draws(draws: &[GDraw]) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut at: HashMap<(u64, bool, &str, &str, &str, [u32; 6]), usize> = HashMap::new();
+    let mut at: HashMap<(u64, bool, &str, &str, (&str, &str), [u32; 7]), usize> = HashMap::new();
     for (i, d) in draws.iter().enumerate() {
-        let m = [d.mat[0].to_bits(), d.mat[1].to_bits(), d.mat[2].to_bits(), d.mat[3].to_bits(), d.uv[0].to_bits(), d.uv[1].to_bits()];
-        let k = (d.mesh.id, d.hook, d.key.as_str(), if d.hook { d.uniforms.as_str() } else { "" }, if d.hook { d.texture.as_str() } else { "" }, m);
+        let m = [d.mat[0].to_bits(), d.mat[1].to_bits(), d.mat[2].to_bits(), d.mat[3].to_bits(), d.uv[0].to_bits(), d.uv[1].to_bits(), d.normal_k.to_bits()];
+        let pics = if d.hook { (d.texture.as_str(), d.normal_map.as_str()) } else { ("", "") };
+        let k = (d.mesh.id, d.hook, d.key.as_str(), if d.hook { d.uniforms.as_str() } else { "" }, pics, m);
         match at.get(&k) {
             Some(&g) => groups[g].push(i),
             None => {
@@ -433,7 +437,8 @@ impl Meshes {
                     } else {
                         Vec::new()
                     };
-                    Some(GProg { id, xf: loc("xf"), tex: loc("rg_tex"), textured: loc("rg_textured"), env, u: HashMap::new(), obj, frame, mv: mvl })
+                    let bump = [loc("rg_ntex"), loc("rg_bump")];
+                    Some(GProg { id, xf: loc("xf"), tex: loc("rg_tex"), textured: loc("rg_textured"), env, u: HashMap::new(), obj, frame, mv: mvl, bump })
                 }
                 Err(e) => {
                     rg_shader::report(&e);
@@ -595,7 +600,17 @@ impl Meshes {
         gl::uniform4f(obj[0], d.mat[0], d.mat[1], d.mat[2], d.mat[3]);
         gl::uniformn(obj[1], &d.uv);
         if d.hook {
+            // (the normal map set up first: that binds it on unit 0 the first time)
+            let bump = self.gprogs.get(key).and_then(|p| p.as_ref()).map_or([-1, -1], |p| p.bump);
+            let nmap = if d.normal_map.is_empty() { None } else { self.picture(&d.normal_map, pics) };
             self.bind_picture(&d.texture, pics, texl, texdl);
+            if let Some(t) = nmap {
+                gl::active_texture(gl::TEXTURE1);
+                gl::bind_texture(gl::TEXTURE_2D, t);
+                gl::uniform1i(bump[0], 1);
+                gl::active_texture(gl::TEXTURE0);
+            }
+            gl::uniform1f(bump[1], if nmap.is_some() { d.normal_k } else { 0.0 });
             for (name, nums) in parse_uniforms(&d.uniforms) {
                 let p = self.gprogs.get_mut(key).and_then(|p| p.as_mut()).unwrap();
                 let l = *p.u.entry(name.to_string()).or_insert_with(|| gl::uniform_location(id, &format!("u_{}", name)));
@@ -699,7 +714,7 @@ impl Meshes {
     /// The pictures this frame's batches use (each once).
     pub fn pictures(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for pic in self.batches.iter().map(|b| &b.4).chain(self.gdraws.iter().filter(|d| d.hook).map(|d| &d.texture)) {
+        for pic in self.batches.iter().map(|b| &b.4).chain(self.gdraws.iter().filter(|d| d.hook).flat_map(|d| [&d.texture, &d.normal_map])) {
             if !pic.is_empty() && !out.contains(pic) {
                 out.push(pic.clone());
             }
@@ -840,7 +855,7 @@ mod tests {
         use rg_shader::gpu::{GDraw, GMesh, GENV};
         use std::rc::Rc;
         let mut m = Meshes::default();
-        let draw = |mesh: &Rc<GMesh>| GDraw { obj: 0, mesh: mesh.clone(), m: [0.0; 12], n: [0.0; 9], mat: [0.0; 4], hook: false, key: String::new(), uniforms: String::new(), texture: String::new(), uv: [1.0, 1.0] };
+        let draw = |mesh: &Rc<GMesh>| GDraw { obj: 0, mesh: mesh.clone(), m: [0.0; 12], n: [0.0; 9], mat: [0.0; 4], hook: false, key: String::new(), uniforms: String::new(), texture: String::new(), uv: [1.0, 1.0], normal_map: String::new(), normal_k: 1.0 };
         let a = Rc::new(GMesh { id: 1, data: vec![0.0; GSTRIDE * 3] });
         let b = Rc::new(GMesh { id: 2, data: vec![0.0; GSTRIDE * 6] });
         m.set_gdraws(&[draw(&a), draw(&b)], &[0.0; GENV]);
@@ -862,7 +877,7 @@ mod tests {
         let mut m = Meshes::default();
         let fish = Rc::new(GMesh { id: 1, data: vec![0.0; GSTRIDE * 3] });
         let rock = Rc::new(GMesh { id: 2, data: vec![0.0; GSTRIDE * 3] });
-        let draw = |mesh: &Rc<GMesh>, u: &str| GDraw { obj: 0, mesh: mesh.clone(), m: [0.0; 12], n: [0.0; 9], mat: [0.0; 4], hook: true, key: "fish".into(), uniforms: u.into(), texture: String::new(), uv: [1.0, 1.0] };
+        let draw = |mesh: &Rc<GMesh>, u: &str| GDraw { obj: 0, mesh: mesh.clone(), m: [0.0; 12], n: [0.0; 9], mat: [0.0; 4], hook: true, key: "fish".into(), uniforms: u.into(), texture: String::new(), uv: [1.0, 1.0], normal_map: String::new(), normal_k: 1.0 };
         // seventy fish of one kind, a rock among them, and a kind of its own uniforms
         let mut d: Vec<GDraw> = (0..70).map(|_| draw(&fish, "silver:1")).collect();
         d.insert(30, draw(&rock, "silver:1"));

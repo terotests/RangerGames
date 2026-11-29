@@ -89,6 +89,12 @@
 //!                                                        // others colour each face by it (PNG, baseline
 //!                                                        // JPEG; picture.rs); "" takes it off (also "set")
 //!                      textureRepeat: [u, v],            // the places times these (1, 1): tiles the picture
+//!                      normalMap: "img/rust_n.png",      // the surface's small bumps by the same places
+//!                                                        // (OpenGL convention: green up); the sun and
+//!                                                        // lamps light them per pixel on the GPU path
+//!                                                        // (`gdraws`), elsewhere the mesh is drawn
+//!                                                        // smooth; "" takes it off (also "set")
+//!                      normalScale: 1,                   // how much the map tilts the normal (0..)
 //!                      group })                          // objects of one group (a house) are sorted
 //!                                                        // as one thing by the group's middle, and by
 //!                                                        // layer only among themselves
@@ -380,16 +386,25 @@ fn mesh_file(b: &[u8]) -> Vec<Mesh> {
     out
 }
 
-/// A glTF model's meshes at rest, grouped by picture (`Scene::set_gltf`):
+/// A glTF part's pictures: its base colour's and normal map's paths ("" none)
+/// and the normal map's scale.
+#[derive(Default, Clone)]
+struct GltfPics {
+    texture: String,
+    normal: String,
+    normal_k: f64,
+}
+
+/// A glTF model's meshes at rest, grouped by pictures (`Scene::set_gltf`):
 /// a colour a face (the mean of its corners', linear to the engine's sRGB),
-/// the corners' places on the picture, and the picture's path.
-fn gltf_parts(asset: &crate::gltf::Asset, pics: &[String]) -> Vec<(Mesh, String)> {
+/// the corners' places on the pictures, and the pictures' paths.
+fn gltf_parts(asset: &crate::gltf::Asset, pics: &[String]) -> Vec<(Mesh, GltfPics)> {
     let world = crate::gltf::world_matrices(asset, &crate::gltf::pose(asset, &[]));
     let srgb = |c: f32| -> f64 {
         let c = c.clamp(0.0, 1.0) as f64;
         if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
     };
-    let mut groups: Vec<(Option<usize>, Mesh)> = Vec::new();
+    let mut groups: Vec<((Option<usize>, Option<(usize, u32)>), Mesh)> = Vec::new();
     for (ni, node) in asset.nodes.iter().enumerate() {
         let Some(mi) = node.mesh else { continue };
         let Some(prims) = asset.meshes.get(mi) else { continue };
@@ -397,7 +412,8 @@ fn gltf_parts(asset: &crate::gltf::Asset, pics: &[String]) -> Vec<(Mesh, String)
             if !p.brush.is_null() || p.pos.is_empty() {
                 continue;
             }
-            let key = p.image.filter(|_| p.uv.len() == p.pos.len());
+            let has_uv = p.uv.len() == p.pos.len();
+            let key = (p.image.filter(|_| has_uv), p.normal.filter(|_| has_uv).map(|(i, k)| (i, k.to_bits())));
             let gi = match groups.iter().position(|g| g.0 == key) {
                 Some(i) => i,
                 None => {
@@ -410,7 +426,7 @@ fn gltf_parts(asset: &crate::gltf::Asset, pics: &[String]) -> Vec<(Mesh, String)
             for (k, v) in p.pos.iter().enumerate() {
                 let q = crate::gltf::transform_point(&world[ni], *v);
                 m.verts.push([q[0] as f64, q[1] as f64, q[2] as f64]);
-                if key.is_some() {
+                if key.0.is_some() || key.1.is_some() {
                     m.uvs.push(p.uv[k]);
                 }
             }
@@ -422,7 +438,11 @@ fn gltf_parts(asset: &crate::gltf::Asset, pics: &[String]) -> Vec<(Mesh, String)
             }
         }
     }
-    groups.into_iter().map(|(k, m)| (m, k.and_then(|i| pics.get(i).cloned()).unwrap_or_default())).collect()
+    let pic = |i: Option<usize>| i.and_then(|i| pics.get(i).cloned()).unwrap_or_default();
+    groups
+        .into_iter()
+        .map(|((t, n), m)| (m, GltfPics { texture: pic(t), normal: pic(n.map(|n| n.0)), normal_k: n.map(|n| f32::from_bits(n.1) as f64).unwrap_or(1.0) }))
+        .collect()
 }
 
 /// How much of the sun (unit `l`, towards it) reaches a corner with baked
@@ -836,6 +856,10 @@ struct Obj {
     texture: String,
     /// `textureRepeat: [u, v]` (1, 1): the corners' places on the picture times these
     uv_scale: [f64; 2],
+    /// `normalMap`: the surface's bumps by the same places, a path in the
+    /// files ("" none), and `normalScale` (1)
+    normal_map: String,
+    normal_k: f64,
     /// the picture `mesh.tint` was baked from ("" none)
     baked: String,
     /// Level of detail (lod.rs): the object's other forms, a coarser one each
@@ -1009,12 +1033,20 @@ impl Obj {
 }
 
 /// An object's `material: { shader, u }` into its shader name and uniforms.
-/// `texture` (a path in the game's folder, or absolute; "" none) and
-/// `textureRepeat: [u, v]` of an "add" or "set".
-fn read_texture(a: &Json, dir: &str, texture: &mut String, scale: &mut [f64; 2]) {
+/// `texture`, `normalMap` (paths in the game's folder, or absolute; "" none),
+/// `normalScale` and `textureRepeat: [u, v]` of an "add" or "set".
+fn read_texture(a: &Json, dir: &str, o: &mut Obj) {
+    let path = |t: String| if t.is_empty() || t.starts_with('/') { t } else { rg_core::vfs::join(dir, &t) };
     if let Json::Str(t) = a.get("texture") {
-        *texture = if t.is_empty() || t.starts_with('/') { t.clone() } else { rg_core::vfs::join(dir, &t) };
+        o.texture = path(t);
     }
+    if let Json::Str(t) = a.get("normalMap") {
+        o.normal_map = path(t);
+    }
+    if !a.get("normalScale").is_null() {
+        o.normal_k = a.get("normalScale").as_num(1.0).clamp(0.0, 8.0);
+    }
+    let scale = &mut o.uv_scale;
     let r: Vec<f64> = a.get("textureRepeat").items().iter().map(|v| v.as_num(1.0)).collect();
     if !r.is_empty() {
         *scale = [r[0], r.get(1).copied().unwrap_or(r[0])];
@@ -1493,7 +1525,7 @@ pub struct Scene {
     /// the bytes of the mesh file (`src`) the next add reads (lib.rs reads them)
     pub mesh_bytes: Option<Vec<u8>>,
     /// a glTF model's parts the next add reads (`set_gltf`), each with its picture
-    mesh_gltf: Option<Vec<(Mesh, String)>>,
+    mesh_gltf: Option<Vec<(Mesh, GltfPics)>>,
     /// textured meshes' pictures read on the CPU (`pictures_wanted`), None: unreadable
     pics: std::collections::HashMap<String, Option<std::rc::Rc<crate::picture::Pic>>>,
     /// the bytes of the "splats" file the next add reads (lib.rs reads them)
@@ -1924,6 +1956,8 @@ impl Scene {
                     uniforms: String::new(),
                     texture: String::new(),
                     uv_scale: [1.0, 1.0],
+                    normal_map: String::new(),
+                    normal_k: 1.0,
                     baked: String::new(),
                     forms: Vec::new(),
                     lod_px: Vec::new(),
@@ -1940,19 +1974,23 @@ impl Scene {
                 let mut o = o;
                 // a baked mesh file: the object's mesh is one of its parts
                 // (a glTF model: its parts are its primitives by picture, each with its picture)
-                let (meshes, pics): (Vec<Mesh>, Vec<String>) = match self.mesh_gltf.take() {
+                let (meshes, pics): (Vec<Mesh>, Vec<GltfPics>) = match self.mesh_gltf.take() {
                     Some(g) => g.into_iter().unzip(),
-                    None => self.mesh_bytes.take().map(|b| mesh_file(&b)).unwrap_or_default().into_iter().map(|m| (m, String::new())).unzip(),
+                    None => self.mesh_bytes.take().map(|b| mesh_file(&b)).unwrap_or_default().into_iter().map(|m| (m, GltfPics::default())).unzip(),
                 };
                 let mut parts: Vec<Option<Mesh>> = meshes.into_iter().map(Some).collect();
                 if shape == "mesh" && !parts.is_empty() {
                     let k = a.get("part").as_num(0.0).max(0.0) as usize;
                     if let Some(m) = parts.get_mut(k).and_then(|m| m.take()) {
                         o.mesh = m;
-                        o.texture = pics.get(k).cloned().unwrap_or_default();
+                        if let Some(p) = pics.get(k) {
+                            o.texture = p.texture.clone();
+                            o.normal_map = p.normal.clone();
+                            o.normal_k = p.normal_k;
+                        }
                     }
                 }
-                read_texture(a, &self.dir, &mut o.texture, &mut o.uv_scale);
+                read_texture(a, &self.dir, &mut o);
                 lod_forms(&mut o, a, &shape, &size, &mut parts);
                 if o.burst.is_none() && o.splats.is_none() {
                     read_material(a, &mut o.shader, &mut o.uniforms);
@@ -1992,7 +2030,7 @@ impl Scene {
                         sp.set(a);
                     } else if o.burst.is_none() {
                         read_material(a, &mut o.shader, &mut o.uniforms);
-                        read_texture(a, &self.dir, &mut o.texture, &mut o.uv_scale);
+                        read_texture(a, &self.dir, o);
                     }
                     if let Some(l) = o.label.as_mut() {
                         l.set(a);
@@ -2670,11 +2708,17 @@ impl Scene {
         !o.texture.is_empty() && !o.mesh.uvs.is_empty() && o.mesh.uvs.len() == o.mesh.verts.len()
     }
 
+    /// Whether an object's normal map tilts its normals (it has one, its
+    /// corners' places on it, and a scale above 0).
+    fn bumped(o: &Obj) -> bool {
+        !o.normal_map.is_empty() && o.normal_k > 0.0 && !o.mesh.uvs.is_empty() && o.mesh.uvs.len() == o.mesh.verts.len()
+    }
+
     /// Whether the host draws an object per pixel through a mesh() hook (the
     /// game's, or the engine's own for a picture): see `mtris`.
     fn hooked(&self, o: &Obj) -> bool {
         // (an object out of focus is drawn apart, without hooks: `btris`)
-        self.mesh_ok && o.opacity >= 1.0 && !(self.blur_ok && o.blur > 0.0) && (!self.shader_key(&o.shader).is_empty() || Self::textured(o))
+        self.mesh_ok && o.opacity >= 1.0 && !(self.blur_ok && o.blur > 0.0) && (!self.shader_key(&o.shader).is_empty() || Self::textured(o) || Self::bumped(o))
     }
 
     /// The pictures to read on the CPU (lib.rs, before `render`): those of
@@ -3379,6 +3423,8 @@ impl Scene {
                     uniforms: if hook { o.uniforms.clone() } else { String::new() },
                     texture: if hook && Self::textured(o) { o.texture.clone() } else { String::new() },
                     uv: [o.uv_scale[0] as f32, o.uv_scale[1] as f32],
+                    normal_map: if hook && Self::bumped(o) { o.normal_map.clone() } else { String::new() },
+                    normal_k: o.normal_k as f32,
                 });
                 drawn += o.mesh.faces.len();
                 continue;
@@ -4345,6 +4391,23 @@ mod mesh_tests {
     }
 
     #[test]
+    fn a_normal_map_goes_with_the_gpu_draw_and_set_takes_it_off() {
+        let mut sc = textured_square(r#", "normalMap": "img/n.png", "normalScale": 2"#);
+        sc.command("set", &rg_core::json::parse(r#"{ "id": "sq", "texture": "" }"#));
+        sc.mesh_ok = true;
+        sc.gpu_ok = true;
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        assert_eq!(sc.gdraws.len(), 1);
+        let d = &sc.gdraws[0];
+        // a normal map alone makes it go through the engine's hook
+        assert!(d.hook && d.key.is_empty() && d.texture.is_empty());
+        assert_eq!((d.normal_map.as_str(), d.normal_k), ("/games/t/img/n.png", 2.0));
+        sc.command("set", &rg_core::json::parse(r#"{ "id": "sq", "normalMap": "" }"#));
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        assert!(!sc.gdraws[0].hook && sc.gdraws[0].normal_map.is_empty());
+    }
+
+    #[test]
     fn without_the_hook_a_picture_colours_the_faces() {
         let mut sc = textured_square("");
         assert_eq!(sc.pictures_wanted(), vec!["/games/t/img/pic.png".to_string()]);
@@ -4427,7 +4490,7 @@ mod mesh_tests {
             "nodes": [{{ "mesh": 0 }}, {{ "mesh": 1, "translation": [5, 0, 0] }}],
             "meshes": [{{ "primitives": [{{ "attributes": {{ "POSITION": 0, "TEXCOORD_0": 1 }}, "material": 0 }}] }},
                        {{ "primitives": [{{ "attributes": {{ "POSITION": 0 }}, "material": 1 }}] }}],
-            "materials": [{{ "pbrMetallicRoughness": {{ "baseColorTexture": {{ "index": 0 }} }} }},
+            "materials": [{{ "pbrMetallicRoughness": {{ "baseColorTexture": {{ "index": 0 }} }}, "normalTexture": {{ "index": 0, "scale": 0.5 }} }},
                           {{ "pbrMetallicRoughness": {{ "baseColorFactor": [1, 0, 0, 1] }} }}],
             "textures": [{{ "source": 0 }}], "images": [{{ "bufferView": 2, "mimeType": "image/png" }}],
             "buffers": [{{ "byteLength": {} }}],
@@ -4454,17 +4517,20 @@ mod mesh_tests {
         assert_eq!(asset.images[0].ext(), "png");
         assert_eq!(asset.meshes[0][0].uv.len(), 3);
         assert_eq!(asset.meshes[0][0].image, Some(0));
+        assert_eq!(asset.meshes[0][0].normal, Some((0, 0.5)));
+        assert_eq!(asset.meshes[1][0].normal, None);
         assert!(asset.meshes[1][0].uv.is_empty());
         let mut sc = Scene::new();
         sc.set_gltf(&asset, &["/g/m.glb#0.png".to_string()]);
         sc.command("add", &rg_core::json::parse(r#"{ "id": "m", "shape": "mesh", "src": "m.glb" }"#));
         assert_eq!(sc.objs[0].texture, "/g/m.glb#0.png");
+        assert_eq!((sc.objs[0].normal_map.as_str(), sc.objs[0].normal_k), ("/g/m.glb#0.png", 0.5));
         assert_eq!(sc.objs[0].mesh.uvs, vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0]]);
         // part 1: the untextured one, red (linear 1 is sRGB 1), moved by its node
         sc.set_gltf(&asset, &["/g/m.glb#0.png".to_string()]);
         sc.command("add", &rg_core::json::parse(r#"{ "id": "n", "shape": "mesh", "src": "m.glb", "part": 1 }"#));
         let o = &sc.objs[1];
-        assert!(o.texture.is_empty() && o.mesh.uvs.is_empty());
+        assert!(o.texture.is_empty() && o.normal_map.is_empty() && o.mesh.uvs.is_empty());
         assert_eq!(o.mesh.verts[1], [6.0, 0.0, 0.0]);
         assert!((o.mesh.cols[0][0] - 1.0).abs() < 1e-6 && o.mesh.cols[0][1].abs() < 1e-6);
         // the 3D world colours the corners by the picture instead

@@ -128,7 +128,10 @@ look), `base` the object's own colour, `amb` the light that is not the sun
 object's picture (`texture`), `tex` the picture there (white without one), `dk`
 what a unit of `base` becomes in `col`; `textured(m)` is `col` with the picture
 on it (the engine's own hook returns it). A hook that lights `base` itself
-uses `m.base * m.tex.rgb`. Under water `amb` and `sun`
+uses `m.base * m.tex.rgb`. With a normal map (`rg.three add { normalMap,
+normalScale }`, GPU meshes) `n` is the map's tilted normal, and `col` and
+`dk` have the sun and lamps on it (the strongest way the light comes from,
+per pixel; the glint and the mirrored surroundings stay the corners'). Under water `amb` and `sun`
 have already lost colour on their way down. The hook returns the colour seen
 (alpha is not used: meshes are solid), so it does the fog itself:
 `water_seen(c, m.p)` under water. Faces cut by the near plane, see-through

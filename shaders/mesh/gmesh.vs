@@ -73,6 +73,9 @@ uniform float rg_time;
 uniform float rg_water, rg_surface, rg_scatter, rg_caustics, rg_cscale;
 uniform vec3 rg_wcolor, rg_absorb, rg_sun, rg_suncol, rg_sky;
 out vec3 v_p; out vec3 v_n; out vec3 v_col; out vec3 v_base; out vec3 v_amb; out vec3 v_sun; out vec2 v_uv; out vec3 v_dk;
+// for a normal map (mesh.fs): the sun's and lamps' light before n . l (through
+// the fog) and the way it mostly comes from (weighted by brightness)
+out vec3 v_lc; out vec3 v_ld;
 #include "lib/water.glsl"
 
 vec3 place(vec3 p) { return rg_m0 * p.x + rg_m1 * p.y + rg_m2 * p.z + (rg_mt - RG_OFF); }
@@ -105,7 +108,11 @@ void main() {
   vec3 k, fadd;
   fog_at(lq, k, fadd);
   vec3 rest = vec3(0.0), sunl = vec3(0.0), glint = vec3(0.0);
+  // (the sun's and lamps' light before n . l, and their ways weighted by it)
+  vec3 sc = vec3(0.0), sd = vec3(0.0), lcl = vec3(0.0), ld = vec3(0.0);
   float net = 1.0;
+  v_lc = vec3(0.0);
+  v_ld = vec3(0.0, 1.0, 0.0);
   if (a_su.y > 0.5) {
     // unlit: its own colour through the fog
     rest = vec3(1.0);
@@ -128,6 +135,8 @@ void main() {
         to = normalize(l0.xyz);
         kk = max(dot(n, to), 0.0) * l1.w;
         lc *= down;
+        sc += lc * l1.w;
+        sd += to * dot(lc * l1.w, vec3(0.3, 0.59, 0.11));
       } else if (kind == 2) {
         vec3 d = l0.xyz - lq;
         float dist = length(d);
@@ -138,6 +147,9 @@ void main() {
         kk = max(dot(n, to), 0.0) * l1.w * fall * fall * spot;
         // under water a lamp's light loses colour on its way (red first)
         if (rg_water > 0.5) lc *= exp(-rg_absorb * dist);
+        vec3 lk = lc * (l1.w * fall * fall * spot);
+        lcl += lk;
+        ld += to * dot(lk, vec3(0.3, 0.59, 0.11));
       }
       if (kind == 1) sunl += lc * kk; else if (kind != 3) rest += lc * kk;
       if (shiny > 0.0 && (kind == 1 || kind == 2) && kk > 0.0) {
@@ -158,8 +170,13 @@ void main() {
     if (rg_water > 0.5) net = water_caustic(P);
     vec3 light = rest + sunl * net * lit;
     v_col = (base * light + glint * lit) * k + fadd;
+    v_lc = (lcl + sc * net * lit) * k;
+    v_ld = ld + sd * net * lit;
     // the water's surface seen from below (scene3d.rs `Water::surface_color`)
-    if (rg_mat.w > 0.5) v_col = water_surface(n, normalize(lq), P) * k + fadd;
+    if (rg_mat.w > 0.5) {
+      v_col = water_surface(n, normalize(lq), P) * k + fadd;
+      v_lc = vec3(0.0);
+    }
     sunl *= lit;
   }
   v_p = q + rg_eye;

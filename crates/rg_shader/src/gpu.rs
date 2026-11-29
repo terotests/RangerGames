@@ -58,4 +58,7 @@ pub struct GDraw {
     /// the picture (`texture`, "" none) and `textureRepeat`
     pub texture: String,
     pub uv: [f32; 2],
+    /// the normal map (`normalMap`, "" none) by the same places, and `normalScale`
+    pub normal_map: String,
+    pub normal_k: f32,
 }
