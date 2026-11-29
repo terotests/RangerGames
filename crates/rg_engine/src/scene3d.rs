@@ -48,7 +48,8 @@
 //!                                               // palette: colours over a life, bright, seed;
 //!                                               // streak: s (thin triangles along the motion, the
 //!                                               // tail where it was s ago, fading), far: d (half
-//!                                               // the size at d from the start), split: n,
+//!                                               // the size at d from the start), maxPx: the most
+//!                                               // a spark's half width on the screen (40), split: n,
 //!                                               // splitAt: [min, max] (share of a life),
 //!                                               // splitSpeed (sparks break into n pieces);
 //!                                               // set { id, time } the seconds since it went off
@@ -1610,16 +1611,17 @@ impl Planet {
 /// and how bright it is. A square, or along its motion a thin kite: the tip
 /// ahead, the head's sides, the tail (0: it fades out to there). A spark
 /// smaller than half a pixel stays half a pixel and is dimmer by its area;
-/// a long streak is dimmer, as a moving light is spread over its path.
+/// a long streak is dimmer, as a moving light is spread over its path. `max_px`:
+/// the most its half width is (the burst's `maxPx`).
 /// None: off the screen.
-fn spark_shape(vh: V3, vt: Option<V3>, size: f64, focal: f64, w: f64, h: f64, near: f64) -> Option<([[f64; 2]; 4], [f64; 4], f64)> {
+fn spark_shape(vh: V3, vt: Option<V3>, size: f64, focal: f64, w: f64, h: f64, near: f64, max_px: f64) -> Option<([[f64; 2]; 4], [f64; 4], f64)> {
     let mut px = size * focal / vh[2];
     let mut bright = 1.0;
     if px < 0.5 {
         bright = (px / 0.5) * (px / 0.5);
         px = 0.5;
     }
-    let px = px.min(40.0);
+    let px = px.min(max_px);
     let x = w / 2.0 + vh[0] / vh[2] * focal;
     let y = h / 2.0 - vh[1] / vh[2] * focal;
     if let Some(t) = vt.filter(|t| t[2] >= near) {
@@ -2487,6 +2489,7 @@ impl Scene {
                 let discs: Vec<(V3, f64)> = self.planets.iter().map(|p| (to_view(p.pos), p.r)).collect();
                 let mut buckets: Vec<(u32, V3, Vec<f32>, Vec<f32>)> = Vec::new();
                 let streak = b.streak;
+                let max_px = b.max_px;
                 b.each(|lp, lv, size, c| {
                     let wp = add(o.pos, lp);
                     let v = to_view(wp);
@@ -2494,7 +2497,7 @@ impl Scene {
                         return;
                     }
                     let vt = if streak > 0.0 { Some(to_view(sub(wp, mul(lv, streak)))) } else { None };
-                    let (pts, wts, k) = match spark_shape(v, vt, size, focal, w, h, near) {
+                    let (pts, wts, k) = match spark_shape(v, vt, size, focal, w, h, near, max_px) {
                         Some(s) => s,
                         None => return,
                     };
@@ -3102,6 +3105,7 @@ impl Scene {
             if let Some(b) = o.burst.as_ref().filter(|b| !(b.glow && self.splats_ok)) {
                 let discs: Vec<(V3, f64)> = self.planets.iter().map(|p| (to_view(p.pos), p.r)).collect();
                 let streak = b.streak;
+                let max_px = b.max_px;
                 b.each(|lp, lv, size, c| {
                     let wp = add(o.pos, lp);
                     let v = to_view(wp);
@@ -3109,7 +3113,7 @@ impl Scene {
                         return;
                     }
                     let vt = if streak > 0.0 { Some(to_view(sub(wp, mul(lv, streak)))) } else { None };
-                    let (pts, wts, k) = match spark_shape(v, vt, size, focal, cx * 2.0, cy * 2.0, near) {
+                    let (pts, wts, k) = match spark_shape(v, vt, size, focal, cx * 2.0, cy * 2.0, near, max_px) {
                         Some(s) => s,
                         None => return,
                     };
@@ -3143,11 +3147,11 @@ impl Scene {
                     }
                 }
             }
-            // A hooked smooth mesh under plain light (ambient and directional only, no
+            // A hooked smooth mesh under plain light (ambient and directional only, or unlit; no
             // glint, mirror, fog or water): its corners are kept on the GPU in the
             // mesh's own frame and the GPU turns, lights and projects them (rg_gl,
             // mesh/mesh_gpu.vs), so a turning rock costs the CPU nothing a frame.
-            if self.mesh_gpu && o.smooth && !o.mesh.faces.is_empty() && !o.double && o.opacity >= 1.0 && !o.wsurf && !o.emissive
+            if self.mesh_gpu && o.smooth && !o.mesh.faces.is_empty() && !o.double && o.opacity >= 1.0 && !o.wsurf
                 && o.mesh.glow.is_empty() && o.shiny <= 0.0 && o.env <= 0.0 && self.fog.is_none() && self.water.is_none()
                 && !blurred && self.hooked(o) && self.plain_light() {
                 let mkey = self.shader_key(&o.shader);
@@ -3191,7 +3195,11 @@ impl Scene {
                 let mut amb = [0.0; 3];
                 let mut strongest: Option<&Light> = None;
                 let mut nl = 0;
-                for l in self.lights.iter() {
+                // (an unlit object: its own colour, as under an ambient light of 1 alone)
+                if o.emissive {
+                    amb = [1.0; 3];
+                }
+                for l in self.lights.iter().filter(|_| !o.emissive) {
                     if l.kind == "ambient" {
                         amb = add(amb, mul(l.color, l.intensity));
                     } else if l.kind == "directional" {
@@ -3941,6 +3949,15 @@ mod mesh_tests {
                 assert!(sc.mtris.chunks_exact(MSTRIDE).all(|c| c[22..27] == [0.0; 5]));
             }
         }
+        // an unlit mesh is kept too: its own colour, no light
+        let mut sc = textured_square(r#", "smooth": true, "emissive": true"#);
+        sc.command("light", &rg_core::json::parse(r#"{ "id": "sun", "type": "directional", "x": 0, "y": 0, "z": 1, "intensity": 2 }"#));
+        sc.mesh_ok = true;
+        sc.mesh_gpu = true;
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        assert_eq!(sc.mgpu.len(), 1);
+        let v = &sc.mgpu[0].6;
+        assert_eq!((&v[29..32], &v[36..60]), (&[1.0f32; 3][..], &[0.0f32; 24][..]));
         // without a hook of the game's a picture without places is not drawn
         let mut sc = Scene::new();
         sc.command("add", &rg_core::json::parse(r##"{ "id": "r", "shape": "mesh", "smooth": true, "texture": "img/rock.png",
