@@ -448,6 +448,7 @@ mod quest {
                             let mut gl = gl.borrow_mut();
                             gl.meshes.set(&e.scene.mtris, &e.scene.mbatches, &e.scene.menv);
                             gl.blur.set(&e.scene.btris, &e.scene.blurs);
+                            gl.clouds.set(&e.scene.cloudv);
                             gl.render_eye(fbo, [0, 0, w, h], (uw as f32, uh as f32), &e.scene.tris, e.xr_panel.as_deref(), &e.xr_over, [0.0, 0.0, 0.0, 1.0], stream)
                         });
                     });

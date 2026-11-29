@@ -129,7 +129,17 @@
         return self.put(rb);
       },
       delete_renderbuffer: function (r) { var o = self.get(r); if (o) { g().deleteRenderbuffer(o); self.objs[r] = null; self.free.push(r); } },
-      framebuffer_ok: function () { var gl = g(); return gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE ? 1 : 0; }
+      framebuffer_ok: function () { var gl = g(); return gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE ? 1 : 0; },
+      // the clouds' noise and their three pictures (crates/rg_gl/src/clouds.rs)
+      tex_image_3d: function (n, p, len) {
+        var gl = g();
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, n, n, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, self.bytes(p, len));
+      },
+      tex_parameter_at: function (target, p, v) { g().texParameteri(target, p, v); },
+      generate_mipmap: function (target) { g().generateMipmap(target); },
+      framebuffer_texture_at: function (i, t) { var gl = g(); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, self.get(t), 0); },
+      draw_buffers: function (n) { var gl = g(), b = []; for (var i = 0; i < n; i++) b.push(gl.COLOR_ATTACHMENT0 + i); gl.drawBuffers(b); }
     };
   };
 
