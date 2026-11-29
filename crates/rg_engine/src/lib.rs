@@ -21,6 +21,7 @@
 //! browser and the Android WebView shell) and `rg_cli` (headless, tests).
 
 pub mod burst;
+pub mod clouds;
 pub mod draw;
 pub mod features;
 pub mod fiber;
@@ -773,6 +774,8 @@ impl Engine {
         // host tells the new game what it can do and which links are up
         // ({type: "info"}), and the game says to them where it is
         self.commands.push(HostCommand { kind: "net".into(), name: "info".into(), args: Json::Null });
+        // rg.remote: the last game's page server stops (the next game may serve its own)
+        self.commands.push(HostCommand { kind: "remote".into(), name: "stop".into(), args: Json::Null });
         // the last game's VR: the next game starts flat (a headset app keeps its panel)
         self.xr_leave();
         self.xr.events.clear();
@@ -1491,6 +1494,8 @@ impl Engine {
                 self.scene.mesh_ok = self.gl3d && (self.gl_all || self.meshes) && !stereo;
                 // (out-of-focus objects: a host that paints everything with GL, rg_gl)
                 self.scene.blur_ok = self.gl3d && self.gl_all && !stereo;
+                // (hooked meshes' corners kept on the GPU: rg_gl, meshes.rs)
+                self.scene.mesh_gpu = self.scene.mesh_ok && self.gl_all;
                 let eyes = stereo || self.xr.immersive();
                 self.scene.eyes_only = eyes;
                 self.world.borrow_mut().eyes_only = eyes;

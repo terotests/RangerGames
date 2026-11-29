@@ -128,6 +128,44 @@ a figure in a beam is drawn with a few thousand more.
 <mesh><planeGeometry args={[4, 4]} /><meshBasicMaterial color="#8f86c8" spotLit={0.2} /></mesh>
 ```
 
+## Clouds
+
+`rg.three("clouds", { ... })` puts a layer of clouds with thickness over the
+ground: cumulus with flat bases and billowing tops, lit by the sun, shading
+themselves and the ground under them, good from below, from inside and from
+above. `rg.three("clouds", false)` takes it away. Every key is optional and a
+later call changes only the keys it names.
+
+```ts
+rg.three("clouds", {
+  origin: [0, 0, 0], up: [0, 1, 0], east: [1, 0, 0], // the ground point the layer is fixed to (world)
+  radius: 6371000,          // the ground's radius in metres (0: flat)
+  base: 750, top: 2150,     // the clouds' bottom and top, metres above the ground
+  cover: 0.27,              // how much of the sky is under cloud, 0..1
+  density: 0.02, scale: 1,  // how thick the cloud is; the size of the clouds
+  sun: [0.8, 0.6, 0],       // the way to the sun (default: the space sun or the directional light)
+  sunColor: [1.25, 1.2, 1.1], sky: [0.62, 0.68, 0.78], ground: [0.6, 0.62, 0.66],
+  haze: [0.68, 0.77, 0.9], hazeDistance: 38000,
+  shadow: 0.5,              // how dark the clouds' shadows on the ground are
+  range: 70000,             // how far the clouds are drawn
+  split: 100,               // mist nearer than this is laid over everything (the camera's subject fades into a cloud)
+  high: { height: 9200, amount: 0.3 },  // a thin ice sheet above
+  drift: [0, 0],            // the clouds' shift over the ground, metres (wind: grow it in tick)
+  spots: [[x, z, r, amount]],  // up to 4: more (or, negative, less) cloud round a place (metres east and south of origin)
+  opacity: 1, visible: true,
+  res: 0.5, steps: 72,      // the cost: the picture's size against the screen and the samples a ray (VR: 0.3, 48)
+});
+```
+
+A unit of the world is a metre here. The clouds are marched once a frame
+(once an eye) into a small picture before the frame is drawn and laid over
+the solid objects at the clouds' own depth, so a mesh in front hides a cloud
+and one behind is covered; see-through objects are drawn after them. Only on
+the GL painters (Android, Quest, web `?gl=1`); elsewhere the call does
+nothing. The noise is worked out when the first layer is drawn (about half a
+second once). Code: crates/rg_engine/src/clouds.rs, crates/rg_gl/src/clouds.rs,
+shaders/clouds/.
+
 ## Level of detail
 
 Everything is drawn live every frame, in the form its size on the screen

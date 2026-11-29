@@ -155,6 +155,7 @@ Ajonaikainen API (`crates/rg_engine/src/js/runtime.js`):
 | `rg.ease.*`, `rg.lerp`, `rg.clamp`, `rg.hit(a, b)` | apufunktiot |
 | `rg.launch(id)`, `rg.exit()` | pelistä toiseen / valikkoon |
 | `rg.net.host({max})`, `rg.net.find()`, `rg.net.join(id)`, `rg.net.send(data, to?)`, `rg.net.close()` | moninpeli usealla puhelimella: Androidissa Bluetooth (RFCOMM, ei nettiä eikä SIM-korttia, isäntä + enintään 7 vierasta, `android/…/Bluetooth.java`), selaimessa BroadcastChannel välilehtien välillä (`web/js/net.js`, `kaksi.html`). Tapahtumat `onNet(ev)`: `state`, `peers`, `join`, `leave`, `message`, `other-game`. Tila: `rg.net.state`, `role`, `peers`, `links`, `available`, `kind`. Puhelimet yhdistetään kerran käynnistimen ⚙️-asetuksista; yhteys säilyy pelistä toiseen ja vieras seuraa isäntää peliin ja takaisin valikkoon. Viestit kulkevat vain saman pelin puhelimille (`rg.net.here()`). Esimerkki: Ristinolla (isäntä pitää pelin tilan ja lähettää sen vieraalle) |
+| `rg.remote.serve({page})`, `rg.remote.send(data)`, `rg.remote.stop()` | toisen laitteen selain seuraa peliä ja ohjaa sitä (esim. sukelluskouluttaja läppärillä, sukeltaja Questissa): Androidissa sovellus on HTTP-palvelin lähiverkossa (`http://<ip>:8790/<koodi>/`, `android/…/Remote.java`), selaimessa sivu aukeaa toiseen välilehteen (`web/js/remote.js`). Tapahtumat `onRemote(ev)`: `state`, `open`, `leave`, `message`. Tila: `rg.remote.url`, `state`, `clients`. Ohje: `docs/remote.md` |
 
 ## Puhe (suomeksi)
 

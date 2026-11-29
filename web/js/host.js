@@ -44,6 +44,7 @@
       return img || null;
     }) : null;
     this.net = global.RgNet ? new RgNet(function (ev) { self.sendSensor("net", ev); }) : null;
+    this.remote = global.RgRemote ? new RgRemote(function (ev) { self.sendSensor("remote", ev); }, function (p) { return self.readFile(p); }) : null;
     // rg.xr "vr": a WebXR session (xr.js)
     this.xr = global.RgXr ? new RgXr(this) : null;
   }
@@ -707,6 +708,7 @@
       case "pack": this.loadPack(name, String(args)); break;
       case "sensor": this.sensor(name, args !== false); break;
       case "net": if (this.net) this.net.command(name, args); break;
+      case "remote": if (this.remote) this.remote.command(name, args); break;
       case "store": this.storeCommand(name, args || {}); break;
       case "camera": this.camera(name); break;
       case "photo-delete": try { localStorage.removeItem("rgimg:/save/photos/" + name + ".jpg"); localStorage.removeItem("rgimg:/save/photos/" + name + "_t.jpg"); } catch (e) { } break;

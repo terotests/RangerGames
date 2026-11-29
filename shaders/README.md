@@ -32,7 +32,7 @@ What differs between hosts is passed as a define, not written twice:
 - `lib/water.glsl`: the scene's water per pixel (`water_seen`, `water_surface`,
   `water_caustic`, `water_down`, `water_inscatter`, `water_backdrop`, `water_sun`);
   needs the `rg_` uniforms of `mesh/mesh.fs`
-- `mesh/`: 3D meshes through the `mesh()` hook (`mesh.vs`, `mesh.fs`, the engine's own `mesh.glsl`);
+- `mesh/`: 3D meshes through the `mesh()` hook (`mesh.vs`, `mesh.fs`, the engine's own `mesh.glsl`; `mesh_gpu.vs` for a smooth solid mesh under plain light, ambient and up to four directional lights, on an rg_gl host: its corners stay on the GPU and are turned, lit and projected there, so the hook gets the same values without the CPU's work each frame and eye);
   rg_gl `meshes.rs` and web/js/gl3d.js (WebGL2)
 - `globe/globe.fs`: textured globes (draw kind 8), ray cast per pixel, with the `surface()` hook
   (`globe/surface.glsl` the engine's own); painter.js `Spheres` and
@@ -40,6 +40,9 @@ What differs between hosts is passed as a define, not written twice:
   `in vec2 uv;`, `in vec3 wpos;`, `out vec4 o;` and `void main()` written as they are)
 - `splat/`: liquid and gas splats and glowing sprites (draw kind 10), used by painter.js and GlSplats.java;
   `splat/liquid.fs` wraps a `liquid()` hook, `splat/liquid.glsl` is the engine's own
+- `clouds/`: the cloud layer (`rg.three("clouds")`, docs/three.md): `march.fs` marches the clouds into
+  three small pictures (near mist, far clouds and ground shadows, depth), `lay.fs` lays them into the frame;
+  rg_gl `clouds.rs`
 - `test/lib.fs`: uses every library function, only compiled by the tests
 
 ## Tests
