@@ -441,6 +441,20 @@ void main() {
   if (!terr) th = -b - sqrt(max(disc, 0.0));
   vec3 p = normalize(eye + (eyeL + d * th));
   vec2 uvw = lonlat(p); float u = uvw.x, v = uvw.y;
+// close by, where a window's picture is read: worked out against the eye. lonlat's u (0..1 round the ball, plus 0.5)
+// keeps only about 0.65 m on the Moon in 32 bits and the point itself (eye + y) about 0.1 m, so close by a sharp picture
+// (the Moon's NAC window, half a metre a pixel) was read in steps that crawled as the eye moved. Here the
+// eye's own longitude and latitude against the window's corner (the same for every pixel) plus the point's small
+// turn from the eye (from y, which keeps its bits), so the steps are millimetres
+  vec2 wloc = vec2(-1.0);
+  if (terr && useWin > 0.5 && th < 1e-3) {
+    vec3 y = eyeL + d * th; float ce = length(eye.xy); vec2 er = eye.xy / ce, ee = vec2(-er.y, er.x);
+    float dlon = atan(dot(y.xy, ee), ce + dot(y.xy, er));
+    float drho = (2.0 * dot(eye.xy, y.xy) + dot(y.xy, y.xy)) / (length(eye.xy + y.xy) + ce);
+    float dlat = atan(y.z * ce - drho * eye.z, (ce + drho) * ce + (eye.z + y.z) * eye.z);
+    float uE = atan(eye.y, eye.x) / 6.2831853 + (0.5 - win.x); uE -= floor(uE + 0.5);
+    float vE = (0.5 - win.y) - atan(eye.z, ce) / 3.1415927;
+    wloc = vec2((uE + dlon / 6.2831853) / (win.z - win.x), (vE - dlat / 3.1415927) / (win.w - win.y)); }
 // (a ray cast here: now that it has its true point, the later window's part is left out before the shading)
   if (terr && useCut > 0.5 && useWin > 0.5 && !mesh) { float uc = u; if (uc < cut.x) uc += 1.0; else if (uc > cut.z) uc -= 1.0;
     float mc = 0.002 * (cut.z - cut.x); if (uc > cut.x + mc && uc < cut.z - mc && v > cut.y + mc && v < cut.w - mc && dot(p, normalize(eye)) > 0.9952) discard; }
@@ -461,6 +475,7 @@ void main() {
     float uw = u; if (uw < win.x) uw += 1.0; else if (uw > win.z) uw -= 1.0;
     if (uw < win.x || uw > win.z || v < win.y || v > win.w) discard;
     vec2 k = 1.0 / (win.zw - win.xy); u = (uw - win.x) * k.x; v = (v - win.y) * k.y; du *= k.x; dv *= k.y;
+    if (wloc.x > -0.5) { u = wloc.x; v = wloc.y; }
   }
   vec3 c = textureGrad(tex, vec2(u, v), vec2(du.x, dv.x), vec2(du.y, dv.y)).rgb;
 // the bands drift: the picture read twice, half a cycle apart, each moved by its band's wind (an angle: the
@@ -485,13 +500,16 @@ void main() {
     float eps = max(fp, ta * 0.5);
     float lod = max(0.0, log2(max(eps, fpt * 0.7) / ta)); float nb = 0.0;
 // close by also the finer bumps, down to about three pixels across
-    if (terr && lite < 0.5) nb = octsF(max(fp * 3.0, fpt * 1.5));
+// (not finer than 6e-6 radii, 10 m on the Moon: their slope below is taken over at least 2e-6 radii, about 30 steps of
+// a 32-bit number near 1; over the pixel's own size, close by down to 1e-7, the point's rounding made the slopes noise,
+// stripes across the ground that flickered as the eye moved, the Apollo pad)
+    if (terr && lite < 0.5) nb = octsF(max(max(fp * 3.0, fpt * 1.5), 6e-6));
     float gx = 0.0, gy = 0.0;
     if (!off(16)) { gx = (shadeH(normalize(p + east * eps), lod) - shadeH(normalize(p - east * eps), lod)) / (2.0 * eps);
       gy = (shadeH(normalize(p + north * eps), lod) - shadeH(normalize(p - north * eps), lod)) / (2.0 * eps); }
     vec3 tl = hrel * (gx * east + gy * north);
 // the bumps at the pixel's own size, at their true slope
-    if (nb > 0.0) { float eb = max(fp, 1e-7); float b0 = bumpsF(p, nb);
+    if (nb > 0.0) { float eb = max(fp, 2e-6); float b0 = bumpsF(p, nb);
       tl += (bumpsF(normalize(p + east * eb), nb) - b0) / eb * east + (bumpsF(normalize(p + north * eb), nb) - b0) / eb * north; }
 // close by, a sharper picture's own small slopes: its brightness against its blur is the slope towards its own sun
 // (draw.rs `sphere` 31, 39); its baked light is taken out of the colour, the game's sun lights the slopes
@@ -514,9 +532,9 @@ void main() {
 // the phone's lite ground: the bumps and craters as fine as on a computer (down to about three pixels
 // across), but their slope only towards the sun: the height here and one step towards it (two reads, as in a
 // Shadertoy height shader), not a whole normal (three); without it the lite ground close by was flat
-    if (terr && lite > 0.5 && lite < 1.5 && wr > 0.0) { float nl = octsF(max(fp * 3.0, fpt * 1.5));
+    if (terr && lite > 0.5 && lite < 1.5 && wr > 0.0) { float nl = octsF(max(max(fp * 3.0, fpt * 1.5), 6e-6));
       vec3 st = sun - p * dot(sun, p); float sl = length(st);
-      if (sl > 1e-4) { st /= sl; float e = max(fp, 1e-8); tl += (bumpsF(normalize(p + st * e), nl) - bumpsF(p, nl)) / e * st; } }
+      if (sl > 1e-4) { st /= sl; float e = max(fp, 2e-6); tl += (bumpsF(normalize(p + st * e), nl) - bumpsF(p, nl)) / e * st; } }
     n = normalize(p - tl * wr);
   } else if (relief != 0.0 && useH < 0.5 && lod < 3.5) {
 // relief: the picture's brightness as height tilts the normal for the sun
