@@ -90,10 +90,12 @@ float cloud(vec3 p, float lod, bool fine, out float hn, out float may) {
   if (d <= 0.0) return 0.0;
   if (fine && lod < 2.0) {
     float f = textureLod(u_noise, q * 6.0 + 0.21, lod).g;
-    d -= (1.0 - f) * 0.2 * (1.0 - lod / 2.0) * (1.0 - d);
+    // (wisps: plain noise frays the outline too)
+    d -= ((1.0 - f) * 0.2 + (1.0 - n.b) * 0.12) * (1.0 - lod / 2.0) * (1.0 - d);
   }
-  // a cumulus cloud's edge is sharp: thick soon inside the outline
-  return smoothstep(0.0, 0.14 + 0.08 * lod, d);
+  // thin at the outline, thick only well inside: the edge is mist, not a wall
+  float e = clamp(d / (0.5 + 0.1 * lod), 0.0, 1.0);
+  return e * e * (3.0 - 2.0 * e) * (0.35 + 0.65 * e);
 }
 // where the ray is at height H: the two distances (BIG when it never is)
 vec2 at_height(float a, float b, float c, float H) {
@@ -170,15 +172,26 @@ void main() {
     // (the first sample a little way in, differently in every pixel: an eye inside a
     // cloud would see the steps as rings otherwise)
     float tt = te + jit * max(42.0 * u_par.z, 0.012 * te), prev = 0.0, last = 0.0, spent = 0.0, fn = float(n);
+    float until = -1.0;
     bool clear = true, first = true;
     for (int i = 0; i < 200; i++) {
       if (spent >= fn || tt >= tx) break;
       spent += 1.0;
-      float small = max(42.0 * u_par.z, 0.012 * tt), big = max(4.2 * small, 0.0);
+      // (the steps lengthen as the ray's samples run out, so a ray with few of them
+      // still gets through its clouds: coarser, never cut off in the middle)
+      float used = spent / fn;
+      float small = max(42.0 * u_par.z, 0.012 * tt) * (1.0 + 3.0 * used * used), big = 4.2 * small;
       vec3 p = d * tt;
       float lod = clamp(log2(small / (45.0 * u_par.z)), 0.0, 6.0);
       float hn, may;
       float dn = cloud(p, lod, true, hn, may);
+      if (may <= 0.0 && tt < until) {
+        // on the way again over a long step that reached a cloud's place: shorter steps
+        // up to where it landed (a long one would land there again, for ever)
+        last = small * 2.2;
+        tt += last; prev = 0.0;
+        continue;
+      }
       if (may <= 0.0) {
         // clear air (the first long step of a ray is a part of one: the dither)
         last = first ? big * (0.3 + 0.7 * jit) : big;
@@ -188,6 +201,7 @@ void main() {
       if (clear && !first) {
         // a long step into where a cloud can be: again from its start, in short steps
         clear = false;
+        until = tt;
         tt = max(tt - last, te) + small * 0.5;
         last = small;
         continue;
@@ -195,7 +209,7 @@ void main() {
       clear = false; first = false;
       if (dn > 0.004 && prev <= 0.004 && last > 0.0) {
         float lo = tt - last, hi = tt;
-        for (int k = 0; k < 3; k++) {
+        for (int k = 0; k < 4; k++) {
           float mid = 0.5 * (lo + hi);
           float h3, m3;
           if (cloud(d * mid, lod, true, h3, m3) > 0.004) hi = mid; else lo = mid;
@@ -206,12 +220,14 @@ void main() {
         p = d * tt;
         dn = cloud(p, lod, true, hn, may);
       }
-      float dt = small;
+      // where a cloud could be but is not: a longer step (the face is found by halving);
+      // deep in a cloud, where little shows through any more: longer too
+      float dt = dn > 0.004 ? small * (1.0 + 1.5 * (1.0 - tn * tf)) : small * 2.2;
       if (dn > 0.004) {
         // the sun's way through the cloud above
         float h2, m2;
         float tau = dn * 14.0 + cloud(p + u_sun * 40.0, lod + 0.5, false, h2, m2) * 70.0 + cloud(p + u_sun * 125.0, lod + 1.0, false, h2, m2) * 120.0 + soft(p + u_sun * 310.0, lod + 1.5) * 230.0;
-        tau *= dens;
+        tau *= 0.6 * sqrt(dens * 0.02);
         float sun = exp(-tau) * ph + 0.5 * exp(-0.3 * tau) * mix(ph, 1.0, 0.6) + 0.22 * exp(-0.07 * tau);
         // the sky from above, the ground from below, less of both deep inside
         vec3 amb = mix(u_ground, u_sky, 0.15 + 0.85 * hn) * (1.0 - 0.2 * dn);
@@ -238,7 +254,7 @@ void main() {
       float hh = mix(base, top, 0.2 + 0.25 * float(i));
       tau += soft(pg + u_sun * (hh / u_sun.y), lod);
     }
-    float sh = (1.0 - exp(-tau * (top - base) / u_sun.y * dens * 0.2)) * u_par2.y * (1.0 - smoothstep(range * 0.5, range, tg));
+    float sh = (1.0 - exp(-tau * (top - base) / u_sun.y * dens * 0.2)) * u_par2.y * (1.0 - smoothstep(0.4, 1.0, tg / min(range * 0.6, 9000.0 + 5.0 * c)));
     // (a little nearer than the ground itself, so that the ground's own depth does not hide it)
     if (wsum <= 0.004) zfar = tg * 0.97;
     tf *= 1.0 - sh;
