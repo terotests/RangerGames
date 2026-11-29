@@ -285,6 +285,11 @@ impl Font {
                 if matches!(ch as u32, 0x200D | 0xFE0E | 0xFE0F | 0x1F3FB..=0x1F3FF) {
                     return Glyph::Skip;
                 }
+                // a flag's regional indicators: their letters (pairs are not shaped into flags)
+                if (0x1F1E6..=0x1F1FF).contains(&(ch as u32)) {
+                    let letter = char::from_u32('A' as u32 + ch as u32 - 0x1F1E6).unwrap_or('?');
+                    return Glyph::Mono(main, letter);
+                }
                 let wide = ch as u32 >= 0x1F000 || matches!(ch as u32, 0x2600..=0x27BF | 0x2B00..=0x2BFF);
                 if main.lookup_glyph_index(ch) != 0 && !(wide && ch as u32 >= 0x1F000) {
                     return Glyph::Mono(main, ch);
@@ -685,7 +690,7 @@ pub fn run(o: &Opts, mut e: Engine) -> i32 {
         Ok(g) => g,
         Err(err) => {
             eprintln!("rg shot: {}", err);
-            eprintln!("  Linux: apt install libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri;  macOS: Google Chrome installed, or RG_GLES_DIR=<folder with libEGL.dylib + libGLESv2.dylib>");
+            eprintln!("  Linux: apt install libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri;  macOS: an app with ANGLE (VS Code, Cursor, the Android emulator; Chrome before v157), or RG_GLES_DIR=<folder with libEGL.dylib + libGLESv2.dylib>");
             return 1;
         }
     };

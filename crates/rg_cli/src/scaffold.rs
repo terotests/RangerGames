@@ -100,6 +100,18 @@ rg shot games __ID__ --at 3 --tap 180,400@1 --set level=2 # input and rg.load("l
 rg compare /tmp/a.png /tmp/b.png --out /tmp/diff.png      # what changed between two runs
 ```
 
+Fast-loop rules (the repository's docs/cli.md#fast-loop):
+
+1. One change, one check, one look: `rg check`, then `rg shot` of the moment
+   the change is about, then look at the PNG. A shot takes under a second.
+2. Jump straight to a scene: read switches with `const Q = rg.load("Q", {})`
+   (level, camera, freeze) and pass `--set Q='{"level":3}'` instead of tapping
+   through menus.
+3. `--sheet` for anything that moves; `rg compare` before/after a refactor.
+4. Only `rg.random` (seeded) and `dt` (not Math.random or the clock), so a run
+   is the same every time.
+5. Finish on a phone: sound, speech, vibration and touch feel are not in the CLI.
+
 Look at the PNG after every visual change. Time is fixed 60 fps steps and
 `rg.random` is seeded, so the same command gives the same picture. In the
 cloud the GL is software (Mesa llvmpipe): the picture is right, the GL times

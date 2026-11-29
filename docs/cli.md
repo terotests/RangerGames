@@ -1,5 +1,7 @@
 # rg: the engine from the command line
 
+**For the most dev speed, read [Fast loop](#fast-loop) below.**
+
 `rg` (crates/rg_cli, also built as `rg_cli`) runs games without a screen. It
 is made for the loop an AI agent (or a person) works in: change the code,
 check it, look at the real frame, compare.
@@ -48,8 +50,30 @@ libEGL and libGLESv2 are opened at run time (crates/rg_gl `native`):
 - **Linux / cloud / Raspberry Pi:** Mesa. `apt install libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri`
   (and `fonts-noto-color-emoji` for emoji). Without a GPU this is llvmpipe:
   the picture is right, the GL times are not a phone's.
-- **macOS:** ANGLE on Metal, the Mac's real GPU, taken from an installed Google
-  Chrome (or Chromium, VS Code; or `RG_GLES_DIR=<folder with libEGL.dylib and libGLESv2.dylib>`).
-  These times are real GPU times.
+- **macOS:** ANGLE on Metal, the Mac's real GPU, taken from an installed app
+  that ships it: VS Code, Cursor or Claude (Electron), the Android emulator, or
+  Chrome before v157 (newer Chrome no longer has libEGL/libGLESv2); or
+  `RG_GLES_DIR=<folder with libEGL.dylib and libGLESv2.dylib>`. These times are
+  real GPU times. Measured on an M4 MacBook Air: the hazy city test scene
+  (1280 × 660, textures, normal maps, shadows, particles) 278 fps (engine
+  0.84 ms + GL 2.76 ms); the first run after a boot spends ~5 s warming Metal up.
 
 `RG_FONT`, `RG_FONT_BOLD`, `RG_FONT_EMOJI` choose other fonts.
+
+## Fast loop
+
+1. **One change, one check, one look.** After each edit `rg check`, then
+   `rg shot` of the moment the change is about, and look at the PNG (under a
+   second for a phone game; ~1 s for a 3D city on a Mac, 3 s in the cloud).
+2. **Jump straight to the scene.** Give the game switches it reads with
+   `rg.load` (`const Q = rg.load("Q", {})`: level, camera, freeze …) and use
+   `--set Q='{"level":3}'` instead of tapping through menus. They cost nothing
+   on the phone.
+3. **`--sheet` for anything that moves**: a single still hides timing bugs.
+4. **`rg compare` before and after** a refactor or a Ranger3D bump: 0 % is the proof.
+5. **Determinism:** fixed 1/60 s steps and seeded `rg.random`; use `rg.random`
+   (not `Math.random`) and the game's `dt` (not the clock).
+6. **Times:** cloud GL is llvmpipe (picture right, GL times not); measure on a
+   Mac with `--bench 120`, or on the phone.
+7. **Finish on a device:** sound, speech, vibration and touch feel are not in
+   the CLI (`scripts/dev.sh` hot-reloads onto the phone, docs/dev-reload.md).
