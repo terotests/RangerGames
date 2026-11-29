@@ -33,7 +33,7 @@ smooth edges. Sharp objects in front of a blurred one stay in front. For
 solid objects on a host that paints with GL (phone, tablet, Quest, the web
 with `?gl=1`); elsewhere, in the side-by-side stereo and for see-through
 objects it is ignored and the object is sharp. Planets and the 2D view are
-not blurred. Code: scene3d.rs `btris`, `crates/rg_gl/src/blur.rs`.
+not blurred. Code: scene3d.rs `btris`, `Ranger3D crates/rg_gl/src/blur.rs`.
 
 A name in the world: `rg.three("add", { id, shape: "label", text, x, y, z,
 size: 14, color, opacity, align: "center" | "left" | "right", dx, dy, weight })`
@@ -42,7 +42,7 @@ same size on the screen whatever the distance (`set` changes text, place
 and look; `visible: false` hides it). In VR each eye draws it at its place
 (1.4× bigger), so a planet's name sits next to the planet when the head turns.
 
-Code: `crates/rg_engine/src/fiber.rs` (the world), `gltf.rs` (models, skins,
+Code: `Ranger3D crates/rg3d/src/fiber.rs` (the world), `gltf.rs` (models, skins,
 clips), `js/three.js` (`THREE`, serialization, taps, orbit controls).
 Demo: `games/nappulasota`. Tests: `crates/rg_engine/tests/three_world.rs`.
 
@@ -163,13 +163,13 @@ the solid objects at the clouds' own depth, so a mesh in front hides a cloud
 and one behind is covered; see-through objects are drawn after them. Only on
 the GL painters (Android, Quest, web `?gl=1`); elsewhere the call does
 nothing. The noise is worked out when the first layer is drawn (about half a
-second once). Code: crates/rg_engine/src/clouds.rs, crates/rg_gl/src/clouds.rs,
+second once). Code: Ranger3D crates/rg3d/src/clouds.rs, Ranger3D crates/rg_gl/src/clouds.rs,
 shaders/clouds/.
 
 ## Level of detail
 
 Everything is drawn live every frame, in the form its size on the screen
-calls for (crates/rg_engine/src/lod.rs). No pictures are kept in between.
+calls for (Ranger3D crates/rg3d/src/lod.rs). No pictures are kept in between.
 
 An object made with `rg.three("add", …)` can have coarser forms. Each one
 is drawn once the object is less than `px` units across on the screen

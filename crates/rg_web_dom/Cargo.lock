@@ -197,6 +197,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rg3d"
+version = "0.1.0"
+dependencies = [
+ "rangerthree",
+ "rg_core",
+ "rg_shader",
+]
+
+[[package]]
 name = "rg_android_dom"
 version = "0.1.0"
 dependencies = [
@@ -205,6 +214,7 @@ dependencies = [
  "rg_core",
  "rg_engine",
  "rg_gl",
+ "rg_shader",
  "rg_web_dom",
 ]
 
@@ -222,8 +232,10 @@ dependencies = [
  "cerxes",
  "ranger",
  "rangerthree",
+ "rg3d",
  "rg_core",
  "rg_evg",
+ "rg_shader",
 ]
 
 [[package]]
@@ -235,6 +247,13 @@ dependencies = [
 
 [[package]]
 name = "rg_gl"
+version = "0.1.0"
+dependencies = [
+ "rg_shader",
+]
+
+[[package]]
+name = "rg_shader"
 version = "0.1.0"
 
 [[package]]
@@ -249,6 +268,7 @@ dependencies = [
  "rangerevg",
  "rg_core",
  "rg_engine",
+ "rg_shader",
 ]
 
 [[package]]

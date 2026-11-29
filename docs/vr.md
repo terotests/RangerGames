@@ -65,7 +65,7 @@ cuts away everything nearer than 50 m: set `rg.three("camera", { near: 0.0001 })
 
 ## How it is drawn
 
-`crates/rg_engine/src/xr.rs` holds the tracking (eyes, head, controllers,
+`Ranger3D crates/rg3d/src/xr.rs` holds the tracking (eyes, head, controllers,
 recentring, the panel). Each headset frame the host sends the eyes' poses and
 fields of view and the controllers (`Engine::xr_input`), the engine runs the
 game's frame, then the host paints the frame's 2D view into the panel's
