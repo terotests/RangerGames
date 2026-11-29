@@ -95,6 +95,8 @@ pub fn parse(args: &[String]) -> Result<RunOpts, String> {
 // ---- EGL on a window ----
 
 struct WinGl {
+    /// macOS: the CAMetalLayer (its scale and size follow the window)
+    layer: *mut c_void,
     display: EglDisplay,
     surface: *mut c_void,
     swap: unsafe extern "C" fn(EglDisplay, *mut c_void) -> u32,
@@ -113,26 +115,55 @@ fn native_window(w: &Window) -> Result<(*mut c_void, *mut c_void), String> {
         RawWindowHandle::Xlib(h) => h.window as usize as *mut c_void,
         RawWindowHandle::Xcb(h) => h.window.get() as usize as *mut c_void,
         #[cfg(target_os = "macos")]
-        RawWindowHandle::AppKit(h) => unsafe { mac_layer(h.ns_view.as_ptr()) },
+        RawWindowHandle::AppKit(h) => unsafe { mac::metal_layer(h.ns_view.as_ptr(), w.scale_factor()) },
         RawWindowHandle::Win32(h) => h.hwnd.get() as *mut c_void,
         other => return Err(format!("rg run: no EGL for this window system ({:?}); on Linux run under X11 (or XWayland)", other)),
     };
     Ok((display, window))
 }
 
-/// The view made layer-backed; ANGLE puts its CAMetalLayer under this layer.
+/// A CAMetalLayer of our own as the view's layer (a layer-hosting view, as
+/// wgpu and MoltenVK do), given to ANGLE, which draws into it directly. A
+/// view-backed layer (setWantsLayer alone) stays AppKit's: it painted the
+/// window's grey over ANGLE's sublayer.
 #[cfg(target_os = "macos")]
-unsafe fn mac_layer(view: *mut c_void) -> *mut c_void {
+mod mac {
+    use std::ffi::{c_char, c_void};
     #[link(name = "objc")]
     extern "C" {
-        fn sel_registerName(name: *const std::ffi::c_char) -> *mut c_void;
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+        fn objc_getClass(name: *const c_char) -> *mut c_void;
         fn objc_msgSend();
     }
-    let send = objc_msgSend as *const ();
-    let set_bool: unsafe extern "C" fn(*mut c_void, *mut c_void, bool) = std::mem::transmute(send);
-    let get: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void = std::mem::transmute(send);
-    set_bool(view, sel_registerName(c"setWantsLayer:".as_ptr()), true);
-    get(view, sel_registerName(c"layer".as_ptr()))
+    #[link(name = "QuartzCore", kind = "framework")]
+    extern "C" {}
+
+    unsafe fn send() -> *const () {
+        objc_msgSend as *const ()
+    }
+
+    pub unsafe fn metal_layer(view: *mut c_void, scale: f64) -> *mut c_void {
+        let id: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void = std::mem::transmute(send());
+        let set_id: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(send());
+        let set_bool: unsafe extern "C" fn(*mut c_void, *mut c_void, bool) = std::mem::transmute(send());
+        let cls = objc_getClass(c"CAMetalLayer".as_ptr());
+        let layer = id(id(cls, sel_registerName(c"alloc".as_ptr())), sel_registerName(c"init".as_ptr()));
+        set_scale(layer, scale);
+        set_id(view, sel_registerName(c"setLayer:".as_ptr()), layer);
+        set_bool(view, sel_registerName(c"setWantsLayer:".as_ptr()), true);
+        layer
+    }
+
+    pub unsafe fn set_scale(layer: *mut c_void, scale: f64) {
+        let set_f64: unsafe extern "C" fn(*mut c_void, *mut c_void, f64) = std::mem::transmute(send());
+        set_f64(layer, sel_registerName(c"setContentsScale:".as_ptr()), scale);
+    }
+
+    /// The layer's pixels (CGSize: two doubles, passed as two f64 on arm64 and x86_64).
+    pub unsafe fn set_drawable_size(layer: *mut c_void, w: f64, h: f64) {
+        let set_size: unsafe extern "C" fn(*mut c_void, *mut c_void, f64, f64) = std::mem::transmute(send());
+        set_size(layer, sel_registerName(c"setDrawableSize:".as_ptr()), w, h);
+    }
 }
 
 impl WinGl {
@@ -186,10 +217,19 @@ impl WinGl {
                     let p = gl::sys::glGetString(0x1F01);
                     let renderer = if p.is_null() { String::new() } else { std::ffi::CStr::from_ptr(p as *const std::ffi::c_char).to_string_lossy().into_owned() };
                     let renderer = if s > 1 { format!("{}, MSAA {}", renderer, s) } else { renderer };
-                    return Ok(WinGl { display, surface, swap, renderer });
+                    return Ok(WinGl { layer: native_window, display, surface, swap, renderer });
                 }
             }
             Err(format!("EGL: no GL ES 3 window surface (0x{:x})", get_error()))
+        }
+    }
+
+    /// The window's pixels changed (macOS: the layer's scale and drawable follow).
+    fn resized(&self, _w: u32, _h: u32, _scale: f64) {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            mac::set_scale(self.layer, _scale);
+            mac::set_drawable_size(self.layer, _w as f64, _h as f64);
         }
     }
 
@@ -272,6 +312,10 @@ impl App {
 
     fn print_log(&mut self) {
         for l in self.e.log.drain(..) {
+            // the engine's timing lines (every half second): --fps shows them
+            if l.starts_with("perf ") && !self.o.fps {
+                continue;
+            }
             println!("  log: {}", l);
         }
     }
@@ -287,6 +331,17 @@ impl App {
     }
 
     /// The window's size in dp (its logical size over --zoom).
+    /// The engine and the GL surface to the window's size now.
+    fn sync_size(&mut self) {
+        let (dw, dh, _) = self.dp_size();
+        self.e.resize(dw, dh);
+        let w = self.window.as_ref().unwrap();
+        let p = w.inner_size();
+        if let Some(g) = &self.gl {
+            g.resized(p.width, p.height, w.scale_factor());
+        }
+    }
+
     fn dp_size(&self) -> (f64, f64, f64) {
         let w = self.window.as_ref().unwrap();
         let s = w.scale_factor() * self.o.zoom;
@@ -366,6 +421,11 @@ impl App {
         if let Some(g) = &self.gl {
             g.present();
         }
+        // at most 120 frames a second when the swap does not wait for the screen
+        let spent = now.elapsed();
+        if spent < Duration::from_micros(8300) {
+            std::thread::sleep(Duration::from_micros(8300) - spent);
+        }
         if self.o.fps {
             self.frames.1 += 1;
             self.frames.2 += engine_ms;
@@ -432,8 +492,7 @@ impl ApplicationHandler for App {
                 return;
             }
         }
-        let (dw, dh, _) = self.dp_size();
-        self.e.resize(dw, dh);
+        self.sync_size();
         self.last = Instant::now();
         self.window.as_ref().unwrap().request_redraw();
     }
@@ -443,8 +502,7 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 if self.window.is_some() {
-                    let (dw, dh, _) = self.dp_size();
-                    self.e.resize(dw, dh);
+                    self.sync_size();
                 }
             }
             WindowEvent::RedrawRequested => {
