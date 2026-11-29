@@ -9,6 +9,11 @@ precision highp float;
 precision highp int;
 in vec3 v_p; in vec3 v_n; in vec3 v_col; in vec3 v_base; in vec3 v_amb; in vec3 v_sun; in vec2 v_uv; in vec3 v_dk;
 in vec3 v_lc; in vec3 v_ld;
+#ifdef RG_SHADOW
+// the sun's shadow (mesh/gmesh.vs)
+in vec3 v_sc; in vec3 v_shc; in vec3 v_shd;
+#include "lib/shadowfs.glsl"
+#endif
 #ifdef RG_MV
 // both eyes in one pass: this view's eye, from gmesh.vs
 flat in vec3 v_eye;
@@ -63,6 +68,11 @@ void main() {
   vec3 v = normalize(v_p - rg_eye);
   vec4 tx = rg_textured > 0.5 ? texture(rg_tex, v_uv) : vec4(1.0);
   vec3 col = v_col, dk = v_dk;
+#ifdef RG_SHADOW
+  float sh = 1.0 - rg_sunlit(v_sc);
+  col -= v_shc * sh;
+  dk -= v_shd * sh;
+#endif
   if (rg_bump > 0.0) {
     // the sun and lamps on the tilted normal instead of the smooth one
     vec3 nb = bumped(n);

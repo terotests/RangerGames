@@ -102,6 +102,8 @@ struct GProg {
     bump: [i32; 2],
     /// particles.vs: rg_pu rg_at
     parts: [i32; 2],
+    /// the sun's shadow (lib/shadow.glsl): rg_shadow rg_shc rg_shl rg_shd
+    shadow: [i32; 4],
 }
 
 /// A multiview program's uniforms for view v (`name[v]`; the lights `rg_ls[v * 40]`).
@@ -158,6 +160,12 @@ pub struct Meshes {
     /// the frame's instances (`INST` numbers each), one buffer for all draws
     ginst: u32,
     calls_made: u64,
+    /// the sun's shadow map: its depth texture, framebuffer, pixels and the
+    /// frame it was drawn for (scene3d.rs genv[33])
+    shadow_tex: u32,
+    shadow_fbo: u32,
+    shadow_res: i32,
+    shadow_stamp: f32,
 }
 
 /// An instance: its place (`GDraw::m`, 12) and normals' matrix (`GDraw::n`, 9),
@@ -165,7 +173,7 @@ pub struct Meshes {
 const INST: usize = 21;
 
 fn compile(vs_path: &str, fs_path: &str) -> Result<u32, String> {
-    compile_with(vs_path, fs_path, false)
+    compile_with(vs_path, fs_path, "")
 }
 
 /// The vertex stage of a multiview program: OVR_multiview2 and two views,
@@ -177,8 +185,9 @@ pub fn multiview_vs(src: &str) -> String {
     }
 }
 
-fn compile_with(vs_path: &str, fs_path: &str, mv: bool) -> Result<u32, String> {
-    let defs = if mv { "RG_MV" } else { "" };
+/// `defs`: rg_shader defines ("RG_MV;RG_SHADOW"); RG_MV makes it multiview.
+fn compile_with(vs_path: &str, fs_path: &str, defs: &str) -> Result<u32, String> {
+    let mv = defs.split(';').any(|d| d == "RG_MV");
     let mut vs = rg_shader::stage(vs_path, defs)?;
     let fs = rg_shader::stage(fs_path, defs)?;
     if mv {
@@ -223,6 +232,29 @@ fn group_draws(draws: &[GDraw]) -> Vec<Vec<usize>> {
     }
     groups.extend(parts);
     groups
+}
+
+/// The sun's shadow map of an eye's frame (scene3d.rs genv[24..36]): res,
+/// half size, half depth, middle (3), way to the sun (3), frame, bias, light.
+fn shadow_of(genv: &[f32]) -> Option<[f32; 12]> {
+    if genv.len() >= 36 && genv[24] > 0.0 {
+        let mut v = [0f32; 12];
+        v.copy_from_slice(&genv[24..36]);
+        Some(v)
+    } else {
+        None
+    }
+}
+
+/// A shadowed program's uniforms (`GProg::shadow`) and the map on unit 2.
+fn set_shadow(l: [i32; 4], v: &[f32; 12], tex: u32) {
+    gl::active_texture(gl::TEXTURE2);
+    gl::bind_texture(gl::TEXTURE_2D, tex);
+    gl::active_texture(gl::TEXTURE0);
+    gl::uniform1i(l[0], 2);
+    gl::uniform4f(l[1], v[3], v[4], v[5], v[0]);
+    gl::uniform4f(l[2], v[6], v[7], v[8], v[1]);
+    gl::uniform4f(l[3], v[2], v[10], v[11], 0.0);
 }
 
 /// Where an eye's GPU particles go in its triangles (`Meshes::late_at`).
@@ -436,14 +468,24 @@ impl Meshes {
                 Some(k) => (true, k),
                 None => (false, key),
             };
+            let (sh, k) = match k.strip_prefix("sh:") {
+                Some(k) => (true, k),
+                None => (false, k),
+            };
             let fs = match k.strip_prefix("hook:") {
                 Some("") => "mesh/mesh.fs".to_string(),
                 Some(k) => format!("game:{}", k),
                 None if k == "parts" => "particles/particles.fs".to_string(),
+                None if k == "shadow" => "mesh/shadow.fs".to_string(),
                 None => "mesh/plain.fs".to_string(),
             };
-            let vs = if k == "parts" { "particles/particles.vs" } else { "mesh/gmesh.vs" };
-            let made = match compile_with(vs, &fs, mv) {
+            let vs = match k {
+                "parts" => "particles/particles.vs",
+                "shadow" => "mesh/shadow.vs",
+                _ => "mesh/gmesh.vs",
+            };
+            let defs = [(mv, "RG_MV"), (sh, "RG_SHADOW")].iter().filter(|d| d.0).map(|d| d.1).collect::<Vec<_>>().join(";");
+            let made = match compile_with(vs, &fs, &defs) {
                 Ok(id) => {
                     let loc = |n: &str| gl::uniform_location(id, n);
                     let env = ENV.iter().map(|(name, _)| loc(name)).collect();
@@ -456,7 +498,8 @@ impl Meshes {
                     };
                     let bump = [loc("rg_ntex"), loc("rg_bump")];
                     let parts = [loc("rg_pu"), loc("rg_at")];
-                    Some(GProg { id, xf: loc("xf"), tex: loc("rg_tex"), textured: loc("rg_textured"), env, u: HashMap::new(), obj, frame, mv: mvl, bump, parts })
+                    let shadow = ["rg_shadow", "rg_shc", "rg_shl", "rg_shd"].map(loc);
+                    Some(GProg { id, xf: loc("xf"), tex: loc("rg_tex"), textured: loc("rg_textured"), env, u: HashMap::new(), obj, frame, mv: mvl, bump, parts, shadow })
                 }
                 Err(e) => {
                     rg_shader::report(&e);
@@ -498,6 +541,7 @@ impl Meshes {
         let genv = std::mem::take(&mut self.genv);
         let env = std::mem::take(&mut self.env);
         let nl = (genv[20] as usize).min(GLIGHTS).min((genv.len() - GHEAD) / GLIGHT);
+        let sh = self.shadow_ready(&genv);
         gl::enable(gl::CULL_FACE);
         let groups = group_draws(&draws);
         self.upload_instances(&draws, &groups);
@@ -513,10 +557,11 @@ impl Meshes {
                 continue;
             }
             let Some((vao, count)) = self.gbuf(d, now) else { continue };
-            let mut key = if d.parts.is_some() { "parts".to_string() } else if d.hook { format!("hook:{}", d.key) } else { "plain".to_string() };
+            let sp = if sh.is_some() { "sh:" } else { "" };
+            let mut key = if d.parts.is_some() { "parts".to_string() } else if d.hook { format!("{}hook:{}", sp, d.key) } else { format!("{}plain", sp) };
             if self.gprog(&key).is_none() && d.hook {
                 // the game's hook did not compile: the engine's own
-                key = "hook:".to_string();
+                key = format!("{}hook:", sp);
             }
             let Some(p) = self.gprog(&key) else { continue };
             let (id, xfl, texl, texdl, obj, fr, locs) = (p.id, p.xf, p.tex, p.textured, p.obj, p.frame, p.env.clone());
@@ -535,6 +580,10 @@ impl Meshes {
                     gl::uniform4fv(fr[7], &genv[GHEAD..GHEAD + nl * GLIGHT]);
                 }
                 gl::uniform1i(fr[8], nl as i32);
+                if let Some(v) = sh {
+                    let sl = self.gprogs.get(&key).and_then(|p| p.as_ref()).map_or([-1; 4], |p| p.shadow);
+                    set_shadow(sl, &v, self.shadow_tex);
+                }
                 let mut at = 0;
                 for ((_, size), l) in ENV.iter().zip(locs.iter()) {
                     if at + size <= env.len() {
@@ -702,6 +751,7 @@ impl Meshes {
             }
         }
         let offs = [[0.0f32; 3], [d[0] as f32, d[1] as f32, d[2] as f32]];
+        let sh = self.shadow_ready(eyes[0].genv);
         gl::enable(gl::CULL_FACE);
         let groups = group_draws(&draws);
         self.upload_instances(&draws, &groups);
@@ -716,9 +766,10 @@ impl Meshes {
                 continue;
             }
             let Some((vao, count)) = self.gbuf(d, now) else { continue };
-            let mut key = if d.parts.is_some() { "mv:parts".to_string() } else if d.hook { format!("mv:hook:{}", d.key) } else { "mv:plain".to_string() };
+            let sp = if sh.is_some() { "mv:sh:" } else { "mv:" };
+            let mut key = if d.parts.is_some() { "mv:parts".to_string() } else if d.hook { format!("{}hook:{}", sp, d.key) } else { format!("{}plain", sp) };
             if self.gprog(&key).is_none() && d.hook {
-                key = "mv:hook:".to_string();
+                key = format!("{}hook:", sp);
             }
             let Some(p) = self.gprog(&key) else { continue };
             let (id, texl, texdl, obj, locs, mv) = (p.id, p.tex, p.textured, p.obj, p.env.clone(), p.mv.clone());
@@ -745,6 +796,10 @@ impl Meshes {
                         gl::uniformn(u[10], &e.env[0..3]);
                     }
                     gl::uniformn(u[11], &offs[v]);
+                }
+                if let Some(v) = sh {
+                    let sl = self.gprogs.get(&key).and_then(|p| p.as_ref()).map_or([-1; 4], |p| p.shadow);
+                    set_shadow(sl, &v, self.shadow_tex);
                 }
                 // (what both eyes share: the water, its time; rg_eye is per view above)
                 let env = eyes[0].env;
@@ -791,6 +846,89 @@ impl Meshes {
             self.prepared.insert(pic.to_string(), t);
         }
         Some(t)
+    }
+
+    /// The shadow map of this frame (`shadow_of`) when it has been drawn.
+    fn shadow_ready(&self, genv: &[f32]) -> Option<[f32; 12]> {
+        shadow_of(genv).filter(|v| self.shadow_tex != 0 && self.shadow_stamp == v[9])
+    }
+
+    /// The sun's shadow map for the frame's GPU meshes (`set_gdraws`), once a
+    /// frame (the second eye's is the first's): call it before the eye's
+    /// framebuffer is bound. Returns the draw calls.
+    pub fn shadow_pass(&mut self) -> u32 {
+        let draws = std::mem::take(&mut self.gdraws);
+        let genv = std::mem::take(&mut self.genv);
+        let calls = self.shadow_pass_of(&draws, &genv);
+        self.gdraws = draws;
+        self.genv = genv;
+        calls
+    }
+
+    /// `shadow_pass` for these draws (an eye's: their places from its eye).
+    pub fn shadow_pass_of(&mut self, draws: &[GDraw], genv: &[f32]) -> u32 {
+        let Some(v) = shadow_of(genv) else { return 0 };
+        if self.shadow_tex != 0 && self.shadow_stamp == v[9] {
+            return 0;
+        }
+        let res = v[0] as i32;
+        if self.shadow_res != res {
+            if self.shadow_tex != 0 {
+                gl::delete_texture(self.shadow_tex);
+                gl::delete_framebuffer(self.shadow_fbo);
+            }
+            self.shadow_tex = gl::create_shadow_map(res);
+            self.shadow_fbo = gl::create_framebuffer();
+            gl::bind_framebuffer(self.shadow_fbo);
+            gl::framebuffer_depth(self.shadow_tex);
+            self.shadow_res = res;
+        }
+        if self.gprog("shadow").is_none() {
+            return 0;
+        }
+        let (id, sl) = self.gprogs.get("shadow").and_then(|p| p.as_ref()).map(|p| (p.id, p.shadow)).unwrap();
+        self.calls_made += 1;
+        let now = self.calls_made;
+        gl::bind_framebuffer(self.shadow_fbo);
+        gl::viewport(0, 0, res, res);
+        gl::disable(gl::SCISSOR_TEST);
+        gl::disable(gl::BLEND);
+        gl::disable(gl::CULL_FACE);
+        gl::enable(gl::DEPTH_TEST);
+        gl::depth_func(gl::LEQUAL);
+        gl::depth_mask(true);
+        gl::color_mask(false);
+        gl::clear_depth(1.0);
+        gl::clear(gl::DEPTH_BUFFER_BIT);
+        gl::use_program(id);
+        gl::uniform4f(sl[1], v[3], v[4], v[5], v[0]);
+        gl::uniform4f(sl[2], v[6], v[7], v[8], v[1]);
+        gl::uniform4f(sl[3], v[2], v[10], v[11], 0.0);
+        // (casters: the solid meshes; not the water's surface, not particles)
+        let casters: Vec<GDraw> = draws.iter().filter(|d| d.parts.is_none() && d.mat[3] < 0.5).cloned().collect();
+        let groups = group_draws(&casters);
+        self.upload_instances(&casters, &groups);
+        let mut calls = 0;
+        let mut base = 0usize;
+        for g in groups.iter() {
+            let first = base;
+            base += g.len();
+            let Some((vao, count)) = self.gbuf(&casters[g[0]], now) else { continue };
+            gl::bind_vertex_array(vao);
+            gl::bind_buffer(gl::ARRAY_BUFFER, self.ginst);
+            for k in 0..7u32 {
+                gl::attrib_pointer(6 + k, 3, gl::FLOAT, false, (INST * 4) as i32, (first * INST + k as usize * 3) * 4);
+            }
+            gl::draw_arrays_instanced(gl::TRIANGLES, 0, count, g.len() as i32);
+            calls += 1;
+        }
+        gl::color_mask(true);
+        gl::enable(gl::BLEND);
+        gl::bind_vertex_array(0);
+        gl::bind_buffer(gl::ARRAY_BUFFER, 0);
+        gl::bind_framebuffer(0);
+        self.shadow_stamp = v[9];
+        calls
     }
 
     /// Where the frame's GPU particles go in the scene's triangles (a corner:

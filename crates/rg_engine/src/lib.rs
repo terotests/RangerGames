@@ -1033,6 +1033,7 @@ impl Engine {
             if let Some(e) = self.xr.eye(i, p, r, u, f) {
                 let s = e.symmetric();
                 self.xr_draw.clear();
+                self.scene.eye_no = i;
                 self.scene.render_eye_stream(s, &mut self.xr_draw);
                 let rig = self.world.borrow().rig();
                 if let Some(we) = rig.and_then(|(p, r, u, f)| self.xr.eye(i, p, r, u, f)) {
@@ -1048,6 +1049,7 @@ impl Engine {
             if self.scene.active {
                 let (p, r, u, f) = self.scene.rig();
                 if let Some(e) = self.xr.eye(i, p, r, u, f) {
+                    self.scene.eye_no = i;
                     self.scene.render_eye(e);
                 }
             }
@@ -1146,6 +1148,7 @@ impl Engine {
             if self.scene.active {
                 let (p, r, u, f) = self.scene.rig();
                 if let Some(e) = self.xr.eye(i, p, r, u, f) {
+                    self.scene.eye_no = i;
                     self.scene.render_eye(e);
                     let (ew, eh) = e.size();
                     xr::place_tris(&self.scene.tris, ew, eh, rect, &mut acc);
