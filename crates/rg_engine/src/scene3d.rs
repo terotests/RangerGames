@@ -142,6 +142,11 @@ use std::rc::Rc;
 
 type V3 = [f64; 3];
 
+/// Meshes up to this many numbers (about 1 000 triangles) are looked for
+/// among the others (`shared_gmesh`): a big one is seldom repeated, and an
+/// animated sea, made anew each frame, would pay for hashing it each time.
+const SHARE_MAX: usize = 48 * 1024;
+
 /// The depth range `dn`…`df` in powers of two (dn rounded down, df up),
 /// keeping the last frame's `prev` while it still holds the range and is
 /// at most 4 times wider at either end: a range fitted anew each frame
@@ -1552,6 +1557,9 @@ pub struct Scene {
     /// the CPU does the other faces (shaders/mesh/gmesh.vs), with the same
     /// depth, so they and `tris` hide each other right. Drawn before `tris`.
     pub gdraws: Vec<GDraw>,
+    /// GPU meshes by their corners' hash: objects of one shape (a school's
+    /// fish) share one, so that the host draws them as one instanced draw
+    gshare: std::cell::RefCell<std::collections::HashMap<u64, std::rc::Weak<GMesh>>>,
     /// what the draws share (gpu.rs `GENV` floats): the view's right, up and
     /// forward, focal, its centre x and y, depth's near and far ends, the fog
     /// (on, near, far, colour), the lights' count and the lights (`GLIGHT` each)
@@ -1747,6 +1755,7 @@ impl Scene {
             menv: Vec::new(),
             gpu_ok: false,
             gdraws: Vec::new(),
+            gshare: Default::default(),
             genv: Vec::new(),
             ptris: Vec::new(),
             plights: Vec::new(),
@@ -3018,10 +3027,36 @@ impl Scene {
                 }
             }
         }
-        let m = Rc::new(GMesh { id: next_gen(), data });
+        let m = self.shared_gmesh(data);
         kept.insert(0, (key, m.clone()));
         // (the levels of detail it swaps between, and a little more)
         kept.truncate(o.forms.len().max(1) + 1);
+        m
+    }
+
+    /// A GPU mesh of these corners: the one another object already has, else new.
+    fn shared_gmesh(&self, data: Vec<f32>) -> Rc<GMesh> {
+        use std::hash::{Hash, Hasher};
+        if data.len() > SHARE_MAX {
+            return Rc::new(GMesh { id: next_gen(), data });
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        data.len().hash(&mut h);
+        for x in data.iter() {
+            x.to_bits().hash(&mut h);
+        }
+        let h = h.finish();
+        let mut share = self.gshare.borrow_mut();
+        if let Some(m) = share.get(&h).and_then(|w| w.upgrade()) {
+            if m.data == data {
+                return m;
+            }
+        }
+        let m = Rc::new(GMesh { id: next_gen(), data });
+        share.insert(h, Rc::downgrade(&m));
+        if share.len() > 4096 {
+            share.retain(|_, w| w.strong_count() > 0);
+        }
         m
     }
 

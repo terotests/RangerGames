@@ -98,7 +98,7 @@ from its own units to the world minus the eye worked out in f64 (exact at
 Solar Pilot's scale too). `shaders/mesh/gmesh.vs` lights and projects each
 corner as the CPU does the other faces (the water, caustics, lamps, fog,
 the surface seen from below), so a game's mesh() hook gets the same values
-either way. See-through and out-of-focus objects, and smooth meshes lit per
+either way. Objects of one shape (a school's fish, the same rock or coral many times) share one buffer (`Scene3d::shared_gmesh`, by the corners' hash), and the host draws those with the same program, picture and uniforms as one instanced draw: each object's matrices are per-instance attributes (gmesh.vs locations 6…12) in one buffer a frame. See-through and out-of-focus objects, and smooth meshes lit per
 pixel on a flat screen, stay on the CPU. `adb shell setprop debug.rg.gpumesh 0`
 (the web: `?gpumesh=0`) draws everything on the CPU as before, for comparing.
 `cargo run --release -p rg_engine --example bench_gpu -- deepdiver

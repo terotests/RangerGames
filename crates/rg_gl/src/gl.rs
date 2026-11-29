@@ -10,6 +10,7 @@ pub const TRIANGLES: u32 = 0x0004;
 pub const ARRAY_BUFFER: u32 = 0x8892;
 pub const ELEMENT_ARRAY_BUFFER: u32 = 0x8893;
 pub const STREAM_DRAW: u32 = 0x88E0;
+pub const DYNAMIC_DRAW: u32 = 0x88E8;
 pub const STATIC_DRAW: u32 = 0x88E4;
 pub const FLOAT: u32 = 0x1406;
 pub const UNSIGNED_BYTE: u32 = 0x1401;
@@ -98,6 +99,8 @@ mod sys {
         pub fn glVertexAttribPointer(i: u32, size: i32, t: u32, norm: u8, stride: i32, off: *const u8);
         pub fn glDrawElements(mode: u32, count: i32, t: u32, off: *const u8);
         pub fn glDrawArrays(mode: u32, first: i32, count: i32);
+        pub fn glDrawArraysInstanced(mode: u32, first: i32, count: i32, n: i32);
+        pub fn glVertexAttribDivisor(i: u32, d: u32);
         pub fn glGenTextures(n: i32, out: *mut u32);
         pub fn glDeleteTextures(n: i32, t: *const u32);
         pub fn glBindTexture(t: u32, tex: u32);
@@ -227,6 +230,8 @@ mod api {
     }
     pub fn draw_elements(mode: u32, count: i32, off: usize) { unsafe { glDrawElements(mode, count, super::UNSIGNED_INT, off as *const u8) } }
     pub fn draw_arrays(mode: u32, first: i32, count: i32) { unsafe { glDrawArrays(mode, first, count) } }
+    pub fn draw_arrays_instanced(mode: u32, first: i32, count: i32, n: i32) { unsafe { glDrawArraysInstanced(mode, first, count, n) } }
+    pub fn attrib_divisor(i: u32, d: u32) { unsafe { glVertexAttribDivisor(i, d) } }
     pub fn create_texture() -> u32 {
         let mut t = 0;
         unsafe { glGenTextures(1, &mut t) };
@@ -430,6 +435,8 @@ mod sys {
         pub fn attrib_pointer(i: u32, size: i32, t: u32, norm: u32, stride: i32, off: usize);
         pub fn draw_elements(mode: u32, count: i32, off: usize);
         pub fn draw_arrays(mode: u32, first: i32, count: i32);
+        pub fn draw_arrays_instanced(mode: u32, first: i32, count: i32, n: i32);
+        pub fn attrib_divisor(i: u32, d: u32);
         pub fn create_texture() -> u32;
         pub fn delete_texture(t: u32);
         pub fn delete_buffer(b: u32);
@@ -508,6 +515,8 @@ mod api {
     pub fn attrib_pointer(i: u32, size: i32, t: u32, norm: bool, stride: i32, off: usize) { unsafe { sys::attrib_pointer(i, size, t, norm as u32, stride, off) } }
     pub fn draw_elements(mode: u32, count: i32, off: usize) { unsafe { sys::draw_elements(mode, count, off) } }
     pub fn draw_arrays(mode: u32, first: i32, count: i32) { unsafe { sys::draw_arrays(mode, first, count) } }
+    pub fn draw_arrays_instanced(mode: u32, first: i32, count: i32, n: i32) { unsafe { sys::draw_arrays_instanced(mode, first, count, n) } }
+    pub fn attrib_divisor(i: u32, d: u32) { unsafe { sys::attrib_divisor(i, d) } }
     pub fn create_texture() -> u32 { unsafe { sys::create_texture() } }
     pub fn delete_texture(t: u32) { unsafe { sys::delete_texture(t) } }
     pub fn delete_buffer(b: u32) { unsafe { sys::delete_buffer(b) } }
@@ -587,6 +596,8 @@ mod api {
     pub fn attrib_pointer(i: u32, size: i32, t: u32, norm: bool, stride: i32, off: usize) {}
     pub fn draw_elements(mode: u32, count: i32, off: usize) {}
     pub fn draw_arrays(mode: u32, first: i32, count: i32) {}
+    pub fn draw_arrays_instanced(mode: u32, first: i32, count: i32, n: i32) {}
+    pub fn attrib_divisor(i: u32, d: u32) {}
     pub fn create_texture() -> u32 {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
