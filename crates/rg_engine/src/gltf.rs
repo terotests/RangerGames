@@ -152,6 +152,9 @@ pub struct Primitive {
     pub uv: Vec<[f32; 2]>,
     /// the picture (`Asset::images`), when `uv` is set
     pub image: Option<usize>,
+    /// the material's normalTexture (`Asset::images`) by the same `uv`, and
+    /// its scale (how much its x and y tilt the normal)
+    pub normal: Option<(usize, f32)>,
 }
 
 /// A picture a material uses: a file beside the model (`uri`, relative to
@@ -412,6 +415,15 @@ pub fn parse(bytes: &[u8], side: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Ass
         }
     }).collect();
 
+    // a material's normal map: its picture, TEXCOORD set and scale
+    let mat_nrm: Vec<Option<(usize, usize, f32)>> = doc.get("materials").items().iter().map(|m| {
+        let t = m.get("normalTexture");
+        match t.get("index") {
+            Json::Num(i) => tex_src.get(i as usize).copied().flatten().filter(|&j| j < images.len()).map(|j| (j, t.get("texCoord").as_num(0.0) as usize, t.get("scale").as_num(1.0) as f32)),
+            _ => None,
+        }
+    }).collect();
+
     // materials: (linear base colour, emissive, double sided, unlit)
     let mats: Vec<([f32; 4], [f32; 3], bool, bool, Json)> = doc.get("materials").items().iter().map(|m| {
         let pbr = f(m, "pbrMetallicRoughness");
@@ -514,19 +526,25 @@ pub fn parse(bytes: &[u8], side: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Ass
             }
             triangles += idx.len() / 3;
             let (toon, brush) = (extras.get("toon"), extras.get("brush"));
+            let mi = match p.get("material") { Json::Num(i) => Some(i as usize), _ => None };
+            let base_tex = mi.and_then(|i| mat_tex.get(i).copied().flatten());
+            let nrm_tex = mi.and_then(|i| mat_nrm.get(i).copied().flatten());
+            // the places on the pictures: the base colour's set, else the normal map's
+            // (a normal map by another set than the base colour's is left out)
+            let set = base_tex.map(|t| t.1).or(nrm_tex.map(|t| t.1));
             let mut uv = Vec::new();
-            let mut image = None;
-            if let Some((img, set)) = match p.get("material") { Json::Num(i) => mat_tex.get(i as usize).copied().flatten(), _ => None } {
+            if let Some(set) = set {
                 let a = at.get(&format!("TEXCOORD_{}", set));
                 if !a.is_null() {
                     let (tv, n) = rd.floats(a.as_num(0.0) as usize);
                     if n >= 2 && tv.len() >= count * n {
                         uv = (0..count).map(|i| [tv[i * n], tv[i * n + 1]]).collect();
-                        image = Some(img);
                     }
                 }
             }
-            prims.push(Primitive { pos, nrm, col, joints, weights, tris: idx, emissive, double, unlit, toon, brush, uv, image });
+            let image = base_tex.filter(|_| !uv.is_empty()).map(|t| t.0);
+            let normal = nrm_tex.filter(|t| !uv.is_empty() && Some(t.1) == set).map(|t| (t.0, t.2));
+            prims.push(Primitive { pos, nrm, col, joints, weights, tris: idx, emissive, double, unlit, toon, brush, uv, image, normal });
         }
         meshes.push(prims);
     }

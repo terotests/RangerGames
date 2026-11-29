@@ -203,9 +203,9 @@ pub struct MvEyeFrame<'a> {
 /// The pictures of these GPU meshes' hooks (each once).
 fn gdraw_pictures(draws: &[&[rg_shader::gpu::GDraw]]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for d in draws.iter().flat_map(|l| l.iter()).filter(|d| d.hook && !d.texture.is_empty()) {
-        if !out.contains(&d.texture) {
-            out.push(d.texture.clone());
+    for pic in draws.iter().flat_map(|l| l.iter()).filter(|d| d.hook).flat_map(|d| [&d.texture, &d.normal_map]) {
+        if !pic.is_empty() && !out.contains(pic) {
+            out.push(pic.clone());
         }
     }
     out

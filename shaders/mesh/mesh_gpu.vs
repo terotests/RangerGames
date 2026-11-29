@@ -30,6 +30,8 @@ uniform vec3 g_l0, g_c0, g_l1, g_c1, g_l2, g_c2, g_l3, g_c3;   // directional li
 out vec3 v_p; out vec3 v_n; out vec3 v_col; out vec3 v_base; out vec3 v_amb; out vec3 v_sun;
 // (mesh.fs's picture: these meshes have none, scene3d.rs keeps textured ones on the CPU)
 out vec2 v_uv; out vec3 v_dk;
+// (mesh.fs's normal map: none here)
+out vec3 v_lc; out vec3 v_ld;
 
 // scene3d.rs horizon_light: up is the way out from the middle through the corner
 float horizonLight(vec3 up, vec3 l) {
@@ -60,6 +62,8 @@ void main() {
   v_col = base * (g_amb + sun);
   v_uv = vec2(0.0);
   v_dk = g_amb + sun;
+  v_lc = vec3(0.0);
+  v_ld = vec3(0.0, 1.0, 0.0);
   vec3 v = vec3(dot(g_m0, ps), dot(g_m1, ps), dot(g_m2, ps)) + g_t;
   // screen x = cx + v.x / z * focal, y = cy - v.y / z * focal, then xf; times z
   // (no division: the GPU cuts what is behind the eye)
