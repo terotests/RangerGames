@@ -38,6 +38,10 @@ What differs between hosts is passed as a define, not written twice:
   lights and projects them as scene3d.rs does on the CPU, then `mesh.fs` (a hook, the same
   `Mesh` values) or `plain.fs` (rg_shader `gpu.rs`). `mesh_gpu.vs` is the older, narrower
   way (a hooked smooth mesh under plain light), used when that is off (`?gpumesh=0`)
+- `lib/view.glsl`, `lib/fogat.glsl`: the view of a GPU draw (one eye, or both by `gl_ViewID_OVR`
+  under `RG_MV`), `rg_clip` and `fog_at`; used by `mesh/gmesh.vs` and `particles/particles.vs`
+- `particles/`: GPU particles (`rg.three add { shape: "particles" }`, rg_engine particles.rs):
+  each particle's place, size and colour from its random numbers and the time, a soft quad each
 - `globe/globe.fs`: textured globes (draw kind 8), ray cast per pixel, with the `surface()` hook
   (`globe/surface.glsl` the engine's own); painter.js `Spheres` and
   GlSphere.java (its mesh vertex shader is made from this file's declarations: keep
