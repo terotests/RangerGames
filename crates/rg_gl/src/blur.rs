@@ -22,28 +22,66 @@ out vec2 t;
 void main() { t = uv; gl_Position = vec4(p, depth * 2.0 - 1.0, 1.0); }";
 
 /// (highp: a picture's texel is finer than a mediump coordinate can tell on a phone's GPU)
-/// One way of the Gaussian: 13 taps half a sigma apart (`dir`: a texel that
-/// way, `sg`: sigma in texels), kept inside `lim` (the level's part of the picture).
+/// One way of the Gaussian (`dir`: a texel that way): the middle texel weighed
+/// `w0`, then up to four taps each side at `off` texels weighed `wt`
+/// (`taps`: each tap falls between two texels and the texture's own
+/// smoothing mixes them in the right shares, so one fetch does two texels'
+/// work), kept inside `lim` (the level's part of the picture).
 const BLUR_FS: &str = "#version 300 es
 precision highp float;
 uniform sampler2D tex;
 uniform vec2 dir;
-uniform float sg;
+uniform float w0;
+uniform vec4 off;
+uniform vec4 wt;
 uniform vec4 lim;
 in vec2 t;
 out vec4 o;
 void main() {
-  vec4 a = texture(tex, t);
-  float w = 1.0;
-  for (int i = 1; i <= 6; i++) {
-    float x = float(i) * 0.5;
-    float g = exp(-0.5 * x * x);
-    vec2 d = dir * (x * sg);
-    a += g * (texture(tex, clamp(t + d, lim.xy, lim.zw)) + texture(tex, clamp(t - d, lim.xy, lim.zw)));
-    w += 2.0 * g;
+  vec4 a = w0 * texture(tex, t);
+  for (int i = 0; i < 4; i++) {
+    if (wt[i] <= 0.0) break;
+    vec2 d = dir * off[i];
+    a += wt[i] * (texture(tex, clamp(t + d, lim.xy, lim.zw)) + texture(tex, clamp(t - d, lim.xy, lim.zw)));
   }
-  o = a / w;
+  o = a;
 }";
+
+/// The Gaussian of sigma `sg` texels as the blur's taps: the middle weight,
+/// then four (offset, weight) each side, weights summing to 1 with both
+/// sides. Out to 3 sigma: up to 8 texels each side two texels a tap (exact:
+/// a tap between texels i and i+1 at the point that gives each its share);
+/// wider ones (only when the picture's coarseness runs out) four taps three
+/// quarters of a sigma apart.
+pub fn taps(sg: f32) -> (f32, [f32; 4], [f32; 4]) {
+    let sg = sg.max(0.05);
+    let g = |x: f32| (-0.5 * x * x / (sg * sg)).exp();
+    let reach = (3.0 * sg).ceil().max(1.0);
+    let (mut off, mut wt) = ([0f32; 4], [0f32; 4]);
+    if reach <= 8.0 {
+        let r = reach as i32;
+        for k in 0..4usize {
+            let (a, b) = (2 * k as i32 + 1, 2 * k as i32 + 2);
+            if a > r {
+                break;
+            }
+            let (ga, gb) = (g(a as f32), if b <= r { g(b as f32) } else { 0.0 });
+            wt[k] = ga + gb;
+            off[k] = (a as f32 * ga + b as f32 * gb) / wt[k];
+        }
+    } else {
+        for k in 0..4 {
+            off[k] = 0.75 * sg * (k as f32 + 1.0);
+            wt[k] = g(off[k]);
+        }
+    }
+    let w0 = 1.0;
+    let sum = w0 + 2.0 * wt.iter().sum::<f32>();
+    for w in wt.iter_mut() {
+        *w /= sum;
+    }
+    (w0 / sum, off, wt)
+}
 
 const COPY_FS: &str = "#version 300 es
 precision highp float;
@@ -78,7 +116,7 @@ pub struct Blur {
     targets: Vec<Target>,
     laid: Vec<Laid>,
     blur: u32,
-    blur_loc: [i32; 4],
+    blur_loc: [i32; 6],
     copy: u32,
     copy_depth: i32,
     vao: u32,
@@ -90,11 +128,15 @@ pub struct Blur {
     pub pixels: u32,
 }
 
-/// The picture is this many times coarser than the screen: the softer, the coarser.
+/// The picture is this many times coarser than the screen: the softer, the
+/// coarser. Half size already from a sigma of one pixel: a level can be as big
+/// as the screen (roads seen from above), and at full size its three passes
+/// over a VR eye cost more than the rest of the frame (Quest, 2026-11-29: the
+/// launch's climb at 49-56 frames a second while the roads were a little soft).
 pub fn coarse(sigma_px: f32) -> i32 {
-    if sigma_px < 2.0 {
+    if sigma_px < 1.0 {
         1
-    } else if sigma_px < 8.0 {
+    } else if sigma_px < 4.0 {
         2
     } else {
         4
@@ -158,7 +200,7 @@ impl Blur {
             self.failed = true;
             return false;
         }
-        self.blur_loc = [gl::uniform_location(self.blur, "dir"), gl::uniform_location(self.blur, "sg"), gl::uniform_location(self.blur, "lim"), gl::uniform_location(self.blur, "depth")];
+        self.blur_loc = ["dir", "w0", "lim", "depth", "off", "wt"].map(|n| gl::uniform_location(self.blur, n));
         self.copy_depth = gl::uniform_location(self.copy, "depth");
         // the levels' triangles, as the scene's (x y | depth | r g b)
         self.vao = gl::create_vertex_array();
@@ -286,16 +328,23 @@ impl Blur {
             gl::uniform4f(tris_xf, xf[0] * wf / bw, xf[1] * hf / bh, (xf[2] + 1.0) * wf / bw - 2.0 * x as f32 / bw - 1.0, (xf[3] + 1.0) * hf / bh - 2.0 * y as f32 / bh - 1.0);
             gl::bind_vertex_array(self.vao);
             gl::draw_arrays(gl::TRIANGLES, from as i32, (to - from) as i32);
+            // (its depth is not wanted again: a tiled GPU need not write it out)
+            gl::invalidate(false, true);
             // blurred across into the other picture, then down back into the first
             gl::disable(gl::DEPTH_TEST);
             gl::depth_mask(false);
             gl::use_program(self.blur);
             let uv = [tw as f32 / t.w as f32, th as f32 / t.h as f32];
-            gl::uniform1f(self.blur_loc[1], sigma / k as f32);
+            let (w0, off, wt) = taps(sigma / k as f32);
+            gl::uniform1f(self.blur_loc[1], w0);
+            gl::uniform4f(self.blur_loc[4], off[0], off[1], off[2], off[3]);
+            gl::uniform4f(self.blur_loc[5], wt[0], wt[1], wt[2], wt[3]);
             gl::uniform4f(self.blur_loc[2], 0.5 / t.w as f32, 0.5 / t.h as f32, uv[0] - 0.5 / t.w as f32, uv[1] - 0.5 / t.h as f32);
             gl::uniform1f(self.blur_loc[3], 0.5);
             for pass in 0..2 {
                 gl::bind_framebuffer(t.fbo[1 - pass]);
+                // painted all over: what it held need not be loaded
+                gl::invalidate(true, pass == 1);
                 gl::bind_texture(gl::TEXTURE_2D, t.tex[pass]);
                 if pass == 0 {
                     gl::uniformn(self.blur_loc[0], &[1.0 / t.w as f32, 0.0]);
@@ -353,9 +402,27 @@ mod tests {
 
     #[test]
     fn a_softer_level_gets_a_coarser_picture() {
-        assert_eq!(coarse(1.0), 1);
-        assert_eq!(coarse(3.0), 2);
-        assert_eq!(coarse(12.0), 4);
+        assert_eq!(coarse(0.6), 1);
+        assert_eq!(coarse(1.5), 2);
+        assert_eq!(coarse(3.9), 2);
+        assert_eq!(coarse(6.0), 4);
+    }
+
+    #[test]
+    fn the_taps_are_a_gaussian_of_the_sigma_asked() {
+        for sg in [0.4f32, 0.8, 1.2, 2.0, 2.6, 4.0, 9.0] {
+            let (w0, off, wt) = taps(sg);
+            let sum = w0 + 2.0 * wt.iter().sum::<f32>();
+            assert!((sum - 1.0).abs() < 1e-5, "{} {}", sg, sum);
+            // the spread (each tap stands for two texels: its own offset is their
+            // weighted middle, so its square undercounts by at most a quarter texel each)
+            let var: f32 = (0..4).map(|k| 2.0 * wt[k] * off[k] * off[k]).sum();
+            assert!((var.sqrt() - sg).abs() < 0.25 + 0.03 * sg, "{} {}", sg, var.sqrt());
+            assert!((1..4).all(|k| wt[k] == 0.0 || off[k] > off[k - 1]), "{:?}", off);
+        }
+        // a small sigma needs few taps: 1.2 texels out to 4, two taps a side
+        let (_, _, wt) = taps(1.2);
+        assert!(wt[0] > 0.0 && wt[1] > 0.0 && wt[2] == 0.0, "{:?}", wt);
     }
 
     #[test]

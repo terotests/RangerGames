@@ -1452,6 +1452,8 @@ impl Engine {
                 self.scene.mesh_ok = self.gl3d && (self.gl_all || self.meshes) && !stereo;
                 // (out-of-focus objects: a host that paints everything with GL, rg_gl)
                 self.scene.blur_ok = self.gl3d && self.gl_all && !stereo;
+                // (hooked meshes' corners kept on the GPU: rg_gl, meshes.rs)
+                self.scene.mesh_gpu = self.scene.mesh_ok && self.gl_all;
                 let eyes = stereo || self.xr.immersive();
                 self.scene.eyes_only = eyes;
                 self.world.borrow_mut().eyes_only = eyes;
