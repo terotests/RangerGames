@@ -16,7 +16,8 @@ scripts/setup.sh && cargo build --release -p rg_cli   # → target/release/rg
 | `rg check <games dir> [game…]` | Starts each game and runs it 3 s with taps. A syntax error shows its line with context; a run-time error lists the source lines that name the missing thing. |
 | `rg shot <games dir> <game> …` | Runs the game headless to a moment and paints that frame with the engine's own GL renderer into a PNG; prints frame times. |
 | `rg compare a.png b.png [--out diff.png]` | Percent of changed pixels, the changed area, a diff picture. `--max-percent P` fails above P (a regression check). |
-| `rg run`, `rg test`, `rg pack`, `rg shaders` | As before: the draw stream as text, all games with random taps, packs, shader sources. |
+| `rg run <games dir> [game]` | The game in a window of its own (real GL, as on the phone), mouse/touch/keys; a saved file reloads it at once. `--device` also sends the saves to a phone or Quest. |
+| `rg run <games dir> <game> <frames>`, `rg test`, `rg pack`, `rg shaders` | As before: the draw stream as text, all games with random taps, packs, shader sources. |
 
 ## rg shot
 
@@ -42,6 +43,33 @@ rg shot games mygame --at 5 --bench 120 --json                     # frame times
 - Times printed: the engine's CPU time a frame (script, layout, 3D), the GL
   frame (build + submit, and until the GPU is done). `--bench N` paints N more
   frames after the last moment and gives fps.
+
+## rg run
+
+```sh
+rg run games pallopolku                 # the game in a window
+rg run games                            # the launcher
+rg run games mygame --set Q='{"level":3}' --zoom 1.5 --fps
+rg run games mygame --device            # + scripts/dev.sh: the same saves to the phone/Quest on adb
+```
+
+- The window is the game's size (game.json width/height, else a phone's
+  360 × 640 dp); resize it freely, `--size WxH` and `--zoom Z` set it.
+- Painted by rg_gl like `rg shot` (ANGLE/Metal on a Mac, Mesa on Linux X11),
+  with MSAA 4 (`--msaa N`). The mouse is a finger (drag = move), touch screens
+  give their touches, keys go to the game with the web's names (`ArrowUp`,
+  `" "`, `a`), Esc is the phone's back. Ctrl/Cmd+R starts the game again,
+  Ctrl/Cmd+Q closes.
+- **Saves reload at once** (the folder is looked at 4 times a second), as
+  `scripts/dev.sh` does on the phone (docs/dev-reload.md): `.tsx/.ts/.js`,
+  `game.json` and texts start the game again with what it gave to `rg.onHot`;
+  `style.css` alone restyles it in place; pictures are uploaded again. A
+  syntax error shows on the window and in the terminal with its line; the
+  next save starts the game again.
+- `console.log` and errors come to the terminal; `--fps` prints fps and the
+  engine's time a frame every 2 s.
+- Not here: sound, speech, vibration (use `--device` and the phone).
+- In the cloud there is no screen: `rg shot`, or `xvfb-run rg run …`.
 
 ### Where the GL comes from
 

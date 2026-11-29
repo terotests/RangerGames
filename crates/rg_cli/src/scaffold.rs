@@ -98,6 +98,7 @@ rg shot games __ID__ --at 2 --out /tmp/a.png              # the frame at 2 s as 
 rg shot games __ID__ --at 0.5,1,2,4 --sheet --out /tmp/s.png   # several moments in one picture
 rg shot games __ID__ --at 3 --tap 180,400@1 --set level=2 # input and rg.load("level") values
 rg compare /tmp/a.png /tmp/b.png --out /tmp/diff.png      # what changed between two runs
+rg run games __ID__                      # play it in a window on this computer; a save reloads it
 ```
 
 Fast-loop rules (the repository's docs/cli.md#fast-loop):

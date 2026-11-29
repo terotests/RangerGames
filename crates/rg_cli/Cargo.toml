@@ -16,6 +16,8 @@ jpeg-decoder = { version = "0.3", default-features = false }
 image-webp = "0.2"
 fontdue = "0.9"
 ttf-parser = "0.25"
+# rg run: a window (macOS AppKit, Linux X11; the GL surface is EGL's, see window.rs)
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11"] }
 
 [[bin]]
 name = "rg_cli"
