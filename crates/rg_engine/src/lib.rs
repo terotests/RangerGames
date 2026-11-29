@@ -912,6 +912,13 @@ impl Engine {
         if src.is_empty() {
             return self.fail(format!("{} is missing or empty", entry_path));
         }
+        // the game's top-level code may already read rg.load(key) and the
+        // screen's size (const Q = rg.load("Q", {})): give them before it runs
+        // (__start sets them again with the rest)
+        let pre = format!("__saved = {}; width = {}; height = {};", self.saved.write(), self.ui.width, self.ui.height);
+        if let Err(e) = s.eval(&pre, "saved.js") {
+            return self.fail(e);
+        }
         if let Err(e) = s.eval(&src, &entry_path) {
             self.log.extend(s.take_output());
             return self.fail(e);
