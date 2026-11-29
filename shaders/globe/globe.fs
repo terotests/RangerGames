@@ -354,6 +354,11 @@ vec3 regolith(vec3 y, vec3 n, float fpt, out float al) { al = 1.0; float Lf = lo
 // Left out of a phone's mesh vertex shader (GlSphere.meshVs defines RG_MESH_VS): it may use fwidth.
 uniform float rg_time;
 struct Surface { vec3 p; vec3 n; vec2 uv; vec3 col; vec3 sun; vec3 view; float t; float light; float day; };
+// A game's light in the sky round the ball (an aurora, airglow): its surface shader defines RG_SKY and has
+// vec3 sky(Sky s), the light added along a pixel's ray. eye: where the ray starts, d: its way (unit), both in the
+// planet's own frame, the radius 1; far: how far along it the ground is (the ray ends there), below 0 when it
+// passes the ball; sun: towards the sun; t: the planet's flowTime; px: a pixel's angle (radians)
+struct Sky { vec3 eye; vec3 d; float far; vec3 sun; float t; float px; };
 #ifndef RG_MESH_VS
 #include "lib/noise.glsl"
 #include "lib/heat.glsl"
@@ -433,9 +438,13 @@ void main() {
   bool hit = meshM > 1.5 ? false : mesh ? true : terr ? march(d, pix, th) : soft ? (cover > 0.0 && -b > 0.0) : (disc >= 0.0 && -b >= sqrt(max(disc, 0.0)));
   if (!hit) {
     vec4 ga = airSky(d, q, q2, b);
+#ifdef RG_SKY
+// (a game's light past the ball: added, it hides nothing behind it)
+    if (meshM < 0.5 && useWin < 0.5) ga.rgb += max(sky(Sky(eye + eyeL, d, -1.0, sun, rg_time, pix)), vec3(0.0));
+#endif
 // past the ball: the rings (in front of the air, a thin shell)
     ga = rg + ga * (1.0 - rg.a);
-    if (ga.a < 0.003) discard;
+    if (max(ga.a, max(ga.r, max(ga.g, ga.b))) < 0.003) discard;
     DEPTH(1e3); o = ga; return;
   }
   if (!terr) th = -b - sqrt(max(disc, 0.0));
@@ -603,6 +612,10 @@ void main() {
   }
 // the air in front of the ground: thicker towards the rim
   c = airGround(c, d, p, th, b, q2);
+#ifdef RG_SKY
+// a game's light in front of the ground (above the air: added after it)
+  vec3 skc = max(sky(Sky(eye + eyeL, d, th, sun, rg_time, pix)), vec3(0.0)); c += skc;
+#endif
 // a sharper picture fades in as it comes closer (0.85 to 0.55 radii away), so that it does not jump in over
 // the ball's own picture when the game changes the pictures; and, close by too, round the point under the eye
 // (0.10 to 0.18 radians): the game's pieces reach at least that far, so their outer edge (and their finer
@@ -613,6 +626,9 @@ void main() {
   DEPTH(th); o = vec4(min(c, vec3(1.0)) * fa, fa);
 // the part of an edge pixel the ball leaves: the air behind it
   if (ball && cover < 1.0 && air > 0.0) o += airSky(d, q, q2, b) * (1.0 - cover);
+#ifdef RG_SKY
+  if (ball && cover < 1.0) o.rgb += skc * (1.0 - cover);
+#endif
 // the rings in front of the ball (behind it they are hidden); at the edge the part the ball leaves sees them too
   if (tr > 0.0 && (tr < th || cover < 1.0)) { float k = tr < th ? 1.0 : 1.0 - cover; o = rg * k + o * (1.0 - rg.a * k); }
 }

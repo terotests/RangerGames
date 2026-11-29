@@ -428,6 +428,22 @@ mod tests {
     }
 
     #[test]
+    fn sky_hook_for_globes() {
+        // the engine's own hook has no sky(): the stage does not call one
+        let b = assemble_builtin("globe/globe.fs", "").unwrap();
+        assert!(b.src.contains("struct Sky {") && b.src.contains("#ifdef RG_SKY") && !b.src.contains("#define RG_SKY"));
+        // a game's surface shader that says RG_SKY: defined before main, where sky() is called
+        let files = |p: &str| -> Option<String> {
+            (p == "shaders/glow.glsl").then(|| "#define RG_SKY\nvec3 surface(Surface s) { return s.col; }\nvec3 sky(Sky s) { return vec3(0.0, s.far < 0.0 ? 0.2 : 0.1, 0.0); }\n".to_string())
+        };
+        let key = register_game("glow", "surface", "shaders/glow.glsl", &files).unwrap();
+        let g = stage(&format!("game:{}", key), "").unwrap();
+        let def = g.src.find("#define RG_SKY").unwrap();
+        assert!(def < g.src.find("void main()").unwrap());
+        assert!(g.src.matches("sky(Sky(eye + eyeL, d,").count() == 2);
+    }
+
+    #[test]
     fn defines_parse() {
         assert_eq!(parse_defines(" A = 1 ;B; ;C=x y"), vec![("A".into(), "1".into()), ("B".into(), "1".into()), ("C".into(), "x y".into())]);
     }
