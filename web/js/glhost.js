@@ -85,6 +85,8 @@
       draw_arrays: function (mode, first, count) { g().drawArrays(mode, first, count); },
       create_texture: function () { return self.put(g().createTexture()); },
       delete_texture: function (t) { var o = self.get(t); if (o) { g().deleteTexture(o); self.objs[t] = null; self.free.push(t); } },
+      delete_buffer: function (b) { var o = self.get(b); if (o) { g().deleteBuffer(o); self.objs[b] = null; self.free.push(b); } },
+      delete_vertex_array: function (a) { var o = self.get(a); if (o) { g().deleteVertexArray(o); self.objs[a] = null; self.free.push(a); } },
       bind_texture: function (t, tex) { g().bindTexture(t, self.get(tex)); },
       active_texture: function (u) { g().activeTexture(u); },
       tex_image: function (w, h, p, n) {
@@ -104,6 +106,7 @@
       scissor: function (x, y, w, h) { g().scissor(x, y, w, h); },
       enable: function (c) { g().enable(c); },
       disable: function (c) { g().disable(c); },
+      cull_back: function (ccw) { var gl = g(); gl.frontFace(ccw ? gl.CCW : gl.CW); gl.cullFace(gl.BACK); gl.enable(gl.CULL_FACE); },
       blend_func: function (s, d) { g().blendFunc(s, d); },
       clear_color: function (r, gg, b, a) { g().clearColor(r, gg, b, a); },
       clear_depth: function (d) { g().clearDepth(d); },

@@ -48,6 +48,8 @@ pub const INCR: u32 = 0x1E02;
 pub const INCR_WRAP: u32 = 0x8507;
 pub const DECR_WRAP: u32 = 0x8508;
 pub const FRONT: u32 = 0x0404;
+pub const CW: u32 = 0x0900;
+pub const CCW: u32 = 0x0901;
 pub const BACK: u32 = 0x0405;
 pub const FRAMEBUFFER: u32 = 0x8D40;
 pub const UNPACK_ALIGNMENT: u32 = 0x0CF5;
@@ -95,6 +97,8 @@ mod sys {
         pub fn glDrawArrays(mode: u32, first: i32, count: i32);
         pub fn glGenTextures(n: i32, out: *mut u32);
         pub fn glDeleteTextures(n: i32, t: *const u32);
+        pub fn glDeleteBuffers(n: i32, b: *const u32);
+        pub fn glDeleteVertexArrays(n: i32, a: *const u32);
         pub fn glBindTexture(t: u32, tex: u32);
         pub fn glActiveTexture(u: u32);
         pub fn glTexImage2D(t: u32, level: i32, ifmt: i32, w: i32, h: i32, border: i32, fmt: u32, ty: u32, px: *const u8);
@@ -106,6 +110,8 @@ mod sys {
         pub fn glScissor(x: i32, y: i32, w: i32, h: i32);
         pub fn glEnable(c: u32);
         pub fn glDisable(c: u32);
+        pub fn glFrontFace(m: u32);
+        pub fn glCullFace(m: u32);
         pub fn glBlendFunc(s: u32, d: u32);
         pub fn glClearColor(r: f32, g: f32, b: f32, a: f32);
         pub fn glClearDepthf(d: f32);
@@ -224,6 +230,8 @@ mod api {
         t
     }
     pub fn delete_texture(t: u32) { unsafe { glDeleteTextures(1, &t) } }
+    pub fn delete_buffer(b: u32) { unsafe { glDeleteBuffers(1, &b) } }
+    pub fn delete_vertex_array(a: u32) { unsafe { glDeleteVertexArrays(1, &a) } }
     pub fn bind_texture(t: u32, tex: u32) { unsafe { glBindTexture(t, tex) } }
     pub fn active_texture(u: u32) { unsafe { glActiveTexture(u) } }
     pub fn tex_image(w: i32, h: i32, px: Option<&[u8]>) {
@@ -240,6 +248,13 @@ mod api {
     pub fn scissor(x: i32, y: i32, w: i32, h: i32) { unsafe { glScissor(x, y, w, h) } }
     pub fn enable(c: u32) { unsafe { glEnable(c) } }
     pub fn disable(c: u32) { unsafe { glDisable(c) } }
+    pub fn cull_back(front_ccw: bool) {
+        unsafe {
+            glFrontFace(if front_ccw { super::CCW } else { super::CW });
+            glCullFace(super::BACK);
+            glEnable(super::CULL_FACE);
+        }
+    }
     pub fn blend_func(s: u32, d: u32) { unsafe { glBlendFunc(s, d) } }
     pub fn clear_color(r: f32, g: f32, b: f32, a: f32) { unsafe { glClearColor(r, g, b, a) } }
     pub fn clear_depth(d: f32) { unsafe { glClearDepthf(d) } }
@@ -364,6 +379,24 @@ mod api {
         let a = [super::DEPTH_STENCIL_ATTACHMENT];
         unsafe { glInvalidateFramebuffer(super::FRAMEBUFFER, 1, a.as_ptr()) }
     }
+    /// the bound framebuffer's colour and/or depth+stencil need not be kept:
+    /// what comes next paints all of it over (or never reads it again), so a
+    /// tiled GPU neither loads them into its tiles nor writes them back out
+    pub fn invalidate(color: bool, depth: bool) {
+        let mut a = [0u32; 2];
+        let mut n = 0;
+        if color {
+            a[n] = super::COLOR_ATTACHMENT0;
+            n += 1;
+        }
+        if depth {
+            a[n] = super::DEPTH_STENCIL_ATTACHMENT;
+            n += 1;
+        }
+        if n > 0 {
+            unsafe { glInvalidateFramebuffer(super::FRAMEBUFFER, n as i32, a.as_ptr()) }
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -395,6 +428,8 @@ mod sys {
         pub fn draw_arrays(mode: u32, first: i32, count: i32);
         pub fn create_texture() -> u32;
         pub fn delete_texture(t: u32);
+        pub fn delete_buffer(b: u32);
+        pub fn delete_vertex_array(a: u32);
         pub fn bind_texture(t: u32, tex: u32);
         pub fn active_texture(u: u32);
         pub fn tex_image(w: i32, h: i32, p: *const u8, n: usize);
@@ -406,6 +441,7 @@ mod sys {
         pub fn scissor(x: i32, y: i32, w: i32, h: i32);
         pub fn enable(c: u32);
         pub fn disable(c: u32);
+        pub fn cull_back(front_ccw: u32);
         pub fn blend_func(s: u32, d: u32);
         pub fn clear_color(r: f32, g: f32, b: f32, a: f32);
         pub fn clear_depth(d: f32);
@@ -469,6 +505,8 @@ mod api {
     pub fn draw_arrays(mode: u32, first: i32, count: i32) { unsafe { sys::draw_arrays(mode, first, count) } }
     pub fn create_texture() -> u32 { unsafe { sys::create_texture() } }
     pub fn delete_texture(t: u32) { unsafe { sys::delete_texture(t) } }
+    pub fn delete_buffer(b: u32) { unsafe { sys::delete_buffer(b) } }
+    pub fn delete_vertex_array(a: u32) { unsafe { sys::delete_vertex_array(a) } }
     pub fn bind_texture(t: u32, tex: u32) { unsafe { sys::bind_texture(t, tex) } }
     pub fn active_texture(u: u32) { unsafe { sys::active_texture(u) } }
     pub fn tex_image(w: i32, h: i32, px: Option<&[u8]>) {
@@ -485,6 +523,7 @@ mod api {
     pub fn scissor(x: i32, y: i32, w: i32, h: i32) { unsafe { sys::scissor(x, y, w, h) } }
     pub fn enable(c: u32) { unsafe { sys::enable(c) } }
     pub fn disable(c: u32) { unsafe { sys::disable(c) } }
+    pub fn cull_back(front_ccw: bool) { unsafe { sys::cull_back(front_ccw as u32) } }
     pub fn blend_func(s: u32, d: u32) { unsafe { sys::blend_func(s, d) } }
     pub fn clear_color(r: f32, g: f32, b: f32, a: f32) { unsafe { sys::clear_color(r, g, b, a) } }
     pub fn clear_depth(d: f32) { unsafe { sys::clear_depth(d) } }
@@ -509,6 +548,8 @@ mod api {
     pub fn generate_mipmap(target: u32) { unsafe { sys::generate_mipmap(target) } }
     pub fn framebuffer_texture_at(i: u32, tex: u32) { unsafe { sys::framebuffer_texture_at(i, tex) } }
     pub fn draw_buffers(n: u32) { unsafe { sys::draw_buffers(n) } }
+    /// (WebGL: the browser's own business)
+    pub fn invalidate(_color: bool, _depth: bool) {}
 }
 
 /// No GL here (tests, a desktop cargo check): every call does nothing.
@@ -545,6 +586,8 @@ mod api {
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     }
     pub fn delete_texture(t: u32) {}
+    pub fn delete_buffer(b: u32) {}
+    pub fn delete_vertex_array(a: u32) {}
     pub fn bind_texture(t: u32, tex: u32) {}
     pub fn active_texture(u: u32) {}
     pub fn tex_image(w: i32, h: i32, px: Option<&[u8]>) {}
@@ -556,6 +599,7 @@ mod api {
     pub fn scissor(x: i32, y: i32, w: i32, h: i32) {}
     pub fn enable(c: u32) {}
     pub fn disable(c: u32) {}
+    pub fn cull_back(front_ccw: bool) {}
     pub fn blend_func(s: u32, d: u32) {}
     pub fn clear_color(r: f32, g: f32, b: f32, a: f32) {}
     pub fn clear_depth(d: f32) {}
@@ -581,6 +625,7 @@ mod api {
     pub fn generate_mipmap(target: u32) {}
     pub fn framebuffer_texture_at(i: u32, tex: u32) {}
     pub fn draw_buffers(n: u32) {}
+    pub fn invalidate(color: bool, depth: bool) {}
 }
 
 pub use api::*;
