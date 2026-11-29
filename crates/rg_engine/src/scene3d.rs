@@ -1635,6 +1635,9 @@ fn spark_shape(vh: V3, vt: Option<V3>, size: f64, focal: f64, w: f64, h: f64, ne
             if (x.max(tx) < -px) || (y.max(ty) < -px) || (x.min(tx) > w + px) || (y.min(ty) > h + px) {
                 return None;
             }
+            // a short streak is thin: at most a fifth of its length to a side (a
+            // short wide kite is a triangle on the screen)
+            let px = px.min(l / 5.0).max(0.5);
             let (qx, qy) = (-ny * px, nx * px);
             let pts = [[x + nx * px, y + ny * px], [x + qx, y + qy], [tx, ty], [x - qx, y - qy]];
             return Some((pts, [1.0, 1.0, 0.0, 1.0], bright * (3.0 * px / l).sqrt().min(1.0)));
