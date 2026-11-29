@@ -21,6 +21,7 @@
 //! browser and the Android WebView shell) and `rg_cli` (headless, tests).
 
 pub mod burst;
+pub mod clouds;
 pub mod draw;
 pub mod features;
 pub mod fiber;

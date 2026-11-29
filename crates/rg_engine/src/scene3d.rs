@@ -1417,6 +1417,12 @@ pub struct Scene {
     /// sharp thing in front of it stays in front and the ground under it does not
     /// cut its soft edge), and its box on the screen (x0, y0, x1, y1 in units)
     pub blurs: Vec<f32>,
+    /// a layer of clouds (rg.three "clouds", clouds.rs)
+    pub clouds: Option<crate::clouds::CloudLayer>,
+    /// the cloud layer for a host that paints with GL (rg_gl clouds.rs): the numbers
+    /// its rays are cast by (`CloudLayer::describe`), empty when there is none. The
+    /// host lays the clouds over the solid triangles of `tris`, after the blurs.
+    pub cloudv: Vec<f32>,
     /// the directional lights for `ptris` (at most 4), 8 floats each: the way
     /// to the light x, y, z (unit), intensity, colour r, g, b, the glint's
     /// strength (intensity, at most 1.5); then the fog's colour r, g, b and 0
@@ -1570,6 +1576,8 @@ impl Scene {
             mgpu: Vec::new(),
             btris: Vec::new(),
             blurs: Vec::new(),
+            clouds: None,
+            cloudv: Vec::new(),
             menv: Vec::new(),
             ptris: Vec::new(),
             plights: Vec::new(),
@@ -1845,6 +1853,15 @@ impl Scene {
                 p.globe.command(a);
                 p.globe.texture_in(&self.dir);
             }
+            "clouds" => {
+                // a layer of clouds with thickness (clouds.rs); false takes it away
+                if let Json::Bool(false) = a {
+                    self.clouds = None;
+                } else {
+                    self.active = true;
+                    self.clouds.get_or_insert_with(crate::clouds::CloudLayer::default).command(a);
+                }
+            }
             "space" => {
                 self.active = true;
                 if let Json::Arr(v) = a.get("sun") {
@@ -2050,6 +2067,7 @@ impl Scene {
         self.tris.clear();
         self.btris.clear();
         self.blurs.clear();
+        self.cloudv.clear();
         self.ptris.clear();
         self.plights.clear();
         self.mtris.clear();
@@ -2083,6 +2101,7 @@ impl Scene {
         self.tris.clear();
         self.btris.clear();
         self.blurs.clear();
+        self.cloudv.clear();
         self.mtris.clear();
         self.mgpu.clear();
         self.mbatches.clear();
@@ -2141,7 +2160,7 @@ impl Scene {
         if self.gl && self.globe.is_none() && self.planets.is_empty() && self.stars.is_empty() {
             self.render_gl(w, h, true);
             if self.unified {
-                out.scene_layer3d(0, if self.split_through { self.through_from() } else { self.tris.len() }, !self.ptris.is_empty(), !self.btris.is_empty() || !self.mtris.is_empty() || !self.mgpu.is_empty());
+                out.scene_layer3d(0, if self.split_through { self.through_from() } else { self.tris.len() }, !self.ptris.is_empty(), !self.btris.is_empty() || !self.mtris.is_empty() || !self.mgpu.is_empty() || !self.cloudv.is_empty());
             }
             self.render_splats(out, w, h);
             return;
@@ -2208,7 +2227,7 @@ impl Scene {
         if self.gl && self.unified {
             // the objects in front of the sky, the globes and the stars, depth-tested
             self.render_gl(w, h, false);
-            out.scene_layer3d(0, if self.split_through { self.through_from() } else { self.tris.len() }, !self.ptris.is_empty(), !self.btris.is_empty() || !self.mtris.is_empty() || !self.mgpu.is_empty());
+            out.scene_layer3d(0, if self.split_through { self.through_from() } else { self.tris.len() }, !self.ptris.is_empty(), !self.btris.is_empty() || !self.mtris.is_empty() || !self.mgpu.is_empty() || !self.cloudv.is_empty());
             self.render_splats(out, w, h);
             return;
         }
@@ -2611,6 +2630,7 @@ impl Scene {
         self.tris.clear();
         self.btris.clear();
         self.blurs.clear();
+        self.cloudv.clear();
         self.mtris.clear();
         self.mgpu.clear();
         self.mbatches.clear();
@@ -3309,6 +3329,7 @@ impl Scene {
         // (within a quarter) together, at most four levels, the far ones first
         self.btris.clear();
         self.blurs.clear();
+        self.cloudv.clear();
         if !soft.is_empty() {
             soft.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
             // (sigma of its first object, the objects' sigmas summed, how many, triangles)
@@ -3342,6 +3363,18 @@ impl Scene {
                 self.blurs.extend_from_slice(&[from as f32, self.btris.len() as f32, (sum / n) as f32, lay as f32, x0, y0, x1, y1]);
             }
         }
+        // the clouds: laid where the see-through triangles start
+        self.cloudv = match self.clouds.as_ref() {
+            Some(c) if self.blur_ok => {
+                let sun = match (self.sun, self.sun_of_light) {
+                    (Some(s), _) => sub(s, cam),
+                    (None, Some((d, _))) => d,
+                    _ => [0.3, 1.0, 0.2],
+                };
+                c.describe(t0, cam, r, u, f, focal, cx, cy, w, h, dn, df, sun, self.eye.is_some())
+            }
+            _ => Vec::new(),
+        };
         self.drawn = drawn;
         self.tris = tris;
         self.ptris = ptris;

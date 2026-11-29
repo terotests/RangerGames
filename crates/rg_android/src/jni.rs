@@ -567,6 +567,7 @@ pub extern "system" fn Java_fi_rangergames_Engine_glRender(
             gl.meshes.set(&e.scene.mtris, &e.scene.mbatches, &e.scene.menv);
             gl.meshes.set_gpu(&e.scene.mgpu);
             gl.blur.set(&e.scene.btris, &e.scene.blurs);
+            gl.clouds.set(&e.scene.cloudv);
             gl.render(&mut host, &e.draw.nums, &e.draw.strings, &e.scene.tris, &e.scene.ptris, &e.scene.plights, &v, [r, g, b, 1.0]);
             gl.ok() as jboolean
         })
