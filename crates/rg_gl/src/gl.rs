@@ -50,6 +50,8 @@ pub const INCR: u32 = 0x1E02;
 pub const INCR_WRAP: u32 = 0x8507;
 pub const DECR_WRAP: u32 = 0x8508;
 pub const FRONT: u32 = 0x0404;
+pub const CW: u32 = 0x0900;
+pub const CCW: u32 = 0x0901;
 pub const BACK: u32 = 0x0405;
 pub const FRAMEBUFFER: u32 = 0x8D40;
 pub const UNPACK_ALIGNMENT: u32 = 0x0CF5;
@@ -58,6 +60,10 @@ pub const COLOR_ATTACHMENT0: u32 = 0x8CE0;
 pub const DEPTH_STENCIL_ATTACHMENT: u32 = 0x821A;
 pub const DEPTH24_STENCIL8: u32 = 0x88F0;
 pub const FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
+pub const TEXTURE_3D: u32 = 0x806F;
+pub const TEXTURE_WRAP_R: u32 = 0x8072;
+pub const LINEAR_MIPMAP_NEAREST: i32 = 0x2701;
+pub const LESS: u32 = 0x0201;
 
 #[cfg(target_os = "android")]
 mod sys {
@@ -99,13 +105,14 @@ mod sys {
         pub fn glTexImage2D(t: u32, level: i32, ifmt: i32, w: i32, h: i32, border: i32, fmt: u32, ty: u32, px: *const u8);
         pub fn glTexSubImage2D(t: u32, level: i32, x: i32, y: i32, w: i32, h: i32, fmt: u32, ty: u32, px: *const u8);
         pub fn glTexParameteri(t: u32, p: u32, v: i32);
-        pub fn glGenerateMipmap(t: u32);
         pub fn glPixelStorei(p: u32, v: i32);
         pub fn glBindFramebuffer(t: u32, f: u32);
         pub fn glViewport(x: i32, y: i32, w: i32, h: i32);
         pub fn glScissor(x: i32, y: i32, w: i32, h: i32);
         pub fn glEnable(c: u32);
         pub fn glDisable(c: u32);
+        pub fn glFrontFace(m: u32);
+        pub fn glCullFace(m: u32);
         pub fn glBlendFunc(s: u32, d: u32);
         pub fn glClearColor(r: f32, g: f32, b: f32, a: f32);
         pub fn glClearDepthf(d: f32);
@@ -131,6 +138,9 @@ mod sys {
         pub fn glGetString(name: u32) -> *const u8;
         pub fn glGetIntegerv(name: u32, out: *mut i32);
         pub fn glInvalidateFramebuffer(t: u32, n: i32, att: *const u32);
+        pub fn glTexImage3D(t: u32, level: i32, ifmt: i32, w: i32, h: i32, d: i32, border: i32, fmt: u32, ty: u32, px: *const u8);
+        pub fn glGenerateMipmap(t: u32);
+        pub fn glDrawBuffers(n: i32, bufs: *const u32);
     }
     #[link(name = "EGL")]
     extern "C" {
@@ -203,8 +213,6 @@ mod api {
     }
     /// a vec4 array uniform from its numbers (4 each)
     pub fn uniform4fv(l: i32, v: &[f32]) { unsafe { glUniform4fv(l, (v.len() / 4) as i32, v.as_ptr()) } }
-    pub fn delete_buffer(b: u32) { unsafe { glDeleteBuffers(1, &b) } }
-    pub fn delete_vertex_array(a: u32) { unsafe { glDeleteVertexArrays(1, &a) } }
     pub fn bind_buffer(t: u32, b: u32) { unsafe { glBindBuffer(t, b) } }
     pub fn buffer_data(t: u32, data: &[u8], usage: u32) { unsafe { glBufferData(t, data.len() as isize, data.as_ptr(), usage) } }
     pub fn create_vertex_array() -> u32 {
@@ -225,6 +233,8 @@ mod api {
         t
     }
     pub fn delete_texture(t: u32) { unsafe { glDeleteTextures(1, &t) } }
+    pub fn delete_buffer(b: u32) { unsafe { glDeleteBuffers(1, &b) } }
+    pub fn delete_vertex_array(a: u32) { unsafe { glDeleteVertexArrays(1, &a) } }
     pub fn bind_texture(t: u32, tex: u32) { unsafe { glBindTexture(t, tex) } }
     pub fn active_texture(u: u32) { unsafe { glActiveTexture(u) } }
     pub fn tex_image(w: i32, h: i32, px: Option<&[u8]>) {
@@ -235,13 +245,19 @@ mod api {
         unsafe { glTexSubImage2D(super::TEXTURE_2D, 0, x, y, w, h, super::RGBA, super::UNSIGNED_BYTE, px.as_ptr()) }
     }
     pub fn tex_parameter(p: u32, v: i32) { unsafe { glTexParameteri(super::TEXTURE_2D, p, v) } }
-    pub fn generate_mipmap() { unsafe { glGenerateMipmap(super::TEXTURE_2D) } }
     pub fn pixel_store(p: u32, v: i32) { unsafe { glPixelStorei(p, v) } }
     pub fn bind_framebuffer(f: u32) { unsafe { glBindFramebuffer(super::FRAMEBUFFER, f) } }
     pub fn viewport(x: i32, y: i32, w: i32, h: i32) { unsafe { glViewport(x, y, w, h) } }
     pub fn scissor(x: i32, y: i32, w: i32, h: i32) { unsafe { glScissor(x, y, w, h) } }
     pub fn enable(c: u32) { unsafe { glEnable(c) } }
     pub fn disable(c: u32) { unsafe { glDisable(c) } }
+    pub fn cull_back(front_ccw: bool) {
+        unsafe {
+            glFrontFace(if front_ccw { super::CCW } else { super::CW });
+            glCullFace(super::BACK);
+            glEnable(super::CULL_FACE);
+        }
+    }
     pub fn blend_func(s: u32, d: u32) { unsafe { glBlendFunc(s, d) } }
     pub fn clear_color(r: f32, g: f32, b: f32, a: f32) { unsafe { glClearColor(r, g, b, a) } }
     pub fn clear_depth(d: f32) { unsafe { glClearDepthf(d) } }
@@ -277,6 +293,20 @@ mod api {
     /// renderbuffer `r` (create_depth_stencil's) attached to the bound framebuffer too (Android only: OpenXR's eye images share one)
     pub fn attach_depth_stencil(r: u32) { unsafe { glFramebufferRenderbuffer(super::FRAMEBUFFER, super::DEPTH_STENCIL_ATTACHMENT, super::RENDERBUFFER, r) } }
     pub fn framebuffer_ok() -> bool { unsafe { glCheckFramebufferStatus(super::FRAMEBUFFER) == super::FRAMEBUFFER_COMPLETE } }
+    /// an n × n × n RGBA picture into the bound TEXTURE_3D
+    pub fn tex_image_3d(n: i32, px: &[u8]) {
+        unsafe { glTexImage3D(super::TEXTURE_3D, 0, super::RGBA8 as i32, n, n, n, 0, super::RGBA, super::UNSIGNED_BYTE, px.as_ptr()) }
+    }
+    /// tex_parameter for the texture bound at `target` (TEXTURE_2D, TEXTURE_3D)
+    pub fn tex_parameter_at(target: u32, p: u32, v: i32) { unsafe { glTexParameteri(target, p, v) } }
+    pub fn generate_mipmap(target: u32) { unsafe { glGenerateMipmap(target) } }
+    /// texture `tex` as the bound framebuffer's colour number `i`
+    pub fn framebuffer_texture_at(i: u32, tex: u32) { unsafe { glFramebufferTexture2D(super::FRAMEBUFFER, super::COLOR_ATTACHMENT0 + i, super::TEXTURE_2D, tex, 0) } }
+    /// the bound framebuffer's first `n` colours are drawn into (a fragment shader's `layout(location = i) out`)
+    pub fn draw_buffers(n: u32) {
+        let b: Vec<u32> = (0..n).map(|i| super::COLOR_ATTACHMENT0 + i).collect();
+        unsafe { glDrawBuffers(n as i32, b.as_ptr()) }
+    }
 
     // GL_EXT_multisampled_render_to_texture (Quest's Adreno, most phone GPUs):
     // a framebuffer that draws with several samples a pixel into a plain
@@ -352,6 +382,24 @@ mod api {
         let a = [super::DEPTH_STENCIL_ATTACHMENT];
         unsafe { glInvalidateFramebuffer(super::FRAMEBUFFER, 1, a.as_ptr()) }
     }
+    /// the bound framebuffer's colour and/or depth+stencil need not be kept:
+    /// what comes next paints all of it over (or never reads it again), so a
+    /// tiled GPU neither loads them into its tiles nor writes them back out
+    pub fn invalidate(color: bool, depth: bool) {
+        let mut a = [0u32; 2];
+        let mut n = 0;
+        if color {
+            a[n] = super::COLOR_ATTACHMENT0;
+            n += 1;
+        }
+        if depth {
+            a[n] = super::DEPTH_STENCIL_ATTACHMENT;
+            n += 1;
+        }
+        if n > 0 {
+            unsafe { glInvalidateFramebuffer(super::FRAMEBUFFER, n as i32, a.as_ptr()) }
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -373,8 +421,6 @@ mod sys {
         pub fn uniform4f(l: i32, a: f32, b: f32, c: f32, d: f32);
         pub fn uniformn(l: i32, n: u32, a: f32, b: f32, c: f32, d: f32);
         pub fn uniform4fv(l: i32, p: *const f32, n: usize);
-        pub fn delete_buffer(b: u32);
-        pub fn delete_vertex_array(a: u32);
         pub fn create_buffer() -> u32;
         pub fn bind_buffer(t: u32, b: u32);
         pub fn buffer_data(t: u32, p: *const u8, n: usize, usage: u32);
@@ -386,18 +432,20 @@ mod sys {
         pub fn draw_arrays(mode: u32, first: i32, count: i32);
         pub fn create_texture() -> u32;
         pub fn delete_texture(t: u32);
+        pub fn delete_buffer(b: u32);
+        pub fn delete_vertex_array(a: u32);
         pub fn bind_texture(t: u32, tex: u32);
         pub fn active_texture(u: u32);
         pub fn tex_image(w: i32, h: i32, p: *const u8, n: usize);
         pub fn tex_sub_image(x: i32, y: i32, w: i32, h: i32, p: *const u8, n: usize);
         pub fn tex_parameter(p: u32, v: i32);
-        pub fn generate_mipmap();
         pub fn pixel_store(p: u32, v: i32);
         pub fn bind_framebuffer(f: u32);
         pub fn viewport(x: i32, y: i32, w: i32, h: i32);
         pub fn scissor(x: i32, y: i32, w: i32, h: i32);
         pub fn enable(c: u32);
         pub fn disable(c: u32);
+        pub fn cull_back(front_ccw: u32);
         pub fn blend_func(s: u32, d: u32);
         pub fn clear_color(r: f32, g: f32, b: f32, a: f32);
         pub fn clear_depth(d: f32);
@@ -417,6 +465,11 @@ mod sys {
         pub fn create_depth_stencil(w: i32, h: i32) -> u32;
         pub fn delete_renderbuffer(r: u32);
         pub fn framebuffer_ok() -> u32;
+        pub fn tex_image_3d(n: i32, p: *const u8, len: usize);
+        pub fn tex_parameter_at(target: u32, p: u32, v: i32);
+        pub fn generate_mipmap(target: u32);
+        pub fn framebuffer_texture_at(i: u32, tex: u32);
+        pub fn draw_buffers(n: u32);
     }
 }
 
@@ -447,8 +500,6 @@ mod api {
     }
     pub fn create_buffer() -> u32 { unsafe { sys::create_buffer() } }
     pub fn uniform4fv(l: i32, v: &[f32]) { unsafe { sys::uniform4fv(l, v.as_ptr(), v.len() / 4 * 4) } }
-    pub fn delete_buffer(b: u32) { unsafe { sys::delete_buffer(b) } }
-    pub fn delete_vertex_array(a: u32) { unsafe { sys::delete_vertex_array(a) } }
     pub fn bind_buffer(t: u32, b: u32) { unsafe { sys::bind_buffer(t, b) } }
     pub fn buffer_data(t: u32, data: &[u8], usage: u32) { unsafe { sys::buffer_data(t, data.as_ptr(), data.len(), usage) } }
     pub fn create_vertex_array() -> u32 { unsafe { sys::create_vertex_array() } }
@@ -459,6 +510,8 @@ mod api {
     pub fn draw_arrays(mode: u32, first: i32, count: i32) { unsafe { sys::draw_arrays(mode, first, count) } }
     pub fn create_texture() -> u32 { unsafe { sys::create_texture() } }
     pub fn delete_texture(t: u32) { unsafe { sys::delete_texture(t) } }
+    pub fn delete_buffer(b: u32) { unsafe { sys::delete_buffer(b) } }
+    pub fn delete_vertex_array(a: u32) { unsafe { sys::delete_vertex_array(a) } }
     pub fn bind_texture(t: u32, tex: u32) { unsafe { sys::bind_texture(t, tex) } }
     pub fn active_texture(u: u32) { unsafe { sys::active_texture(u) } }
     pub fn tex_image(w: i32, h: i32, px: Option<&[u8]>) {
@@ -469,13 +522,13 @@ mod api {
     }
     pub fn tex_sub_image(x: i32, y: i32, w: i32, h: i32, px: &[u8]) { unsafe { sys::tex_sub_image(x, y, w, h, px.as_ptr(), px.len()) } }
     pub fn tex_parameter(p: u32, v: i32) { unsafe { sys::tex_parameter(p, v) } }
-    pub fn generate_mipmap() { unsafe { sys::generate_mipmap() } }
     pub fn pixel_store(p: u32, v: i32) { unsafe { sys::pixel_store(p, v) } }
     pub fn bind_framebuffer(f: u32) { unsafe { sys::bind_framebuffer(f) } }
     pub fn viewport(x: i32, y: i32, w: i32, h: i32) { unsafe { sys::viewport(x, y, w, h) } }
     pub fn scissor(x: i32, y: i32, w: i32, h: i32) { unsafe { sys::scissor(x, y, w, h) } }
     pub fn enable(c: u32) { unsafe { sys::enable(c) } }
     pub fn disable(c: u32) { unsafe { sys::disable(c) } }
+    pub fn cull_back(front_ccw: bool) { unsafe { sys::cull_back(front_ccw as u32) } }
     pub fn blend_func(s: u32, d: u32) { unsafe { sys::blend_func(s, d) } }
     pub fn clear_color(r: f32, g: f32, b: f32, a: f32) { unsafe { sys::clear_color(r, g, b, a) } }
     pub fn clear_depth(d: f32) { unsafe { sys::clear_depth(d) } }
@@ -495,6 +548,13 @@ mod api {
     pub fn create_depth_stencil(w: i32, h: i32) -> u32 { unsafe { sys::create_depth_stencil(w, h) } }
     pub fn delete_renderbuffer(r: u32) { unsafe { sys::delete_renderbuffer(r) } }
     pub fn framebuffer_ok() -> bool { unsafe { sys::framebuffer_ok() != 0 } }
+    pub fn tex_image_3d(n: i32, px: &[u8]) { unsafe { sys::tex_image_3d(n, px.as_ptr(), px.len()) } }
+    pub fn tex_parameter_at(target: u32, p: u32, v: i32) { unsafe { sys::tex_parameter_at(target, p, v) } }
+    pub fn generate_mipmap(target: u32) { unsafe { sys::generate_mipmap(target) } }
+    pub fn framebuffer_texture_at(i: u32, tex: u32) { unsafe { sys::framebuffer_texture_at(i, tex) } }
+    pub fn draw_buffers(n: u32) { unsafe { sys::draw_buffers(n) } }
+    /// (WebGL: the browser's own business)
+    pub fn invalidate(_color: bool, _depth: bool) {}
 }
 
 /// No GL here (tests, a desktop cargo check): every call does nothing.
@@ -519,8 +579,6 @@ mod api {
     pub fn uniformn(l: i32, v: &[f32]) {}
     pub fn create_buffer() -> u32 { 1 }
     pub fn uniform4fv(l: i32, v: &[f32]) {}
-    pub fn delete_buffer(b: u32) {}
-    pub fn delete_vertex_array(a: u32) {}
     pub fn bind_buffer(t: u32, b: u32) {}
     pub fn buffer_data(t: u32, data: &[u8], usage: u32) {}
     pub fn create_vertex_array() -> u32 { 1 }
@@ -534,18 +592,20 @@ mod api {
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     }
     pub fn delete_texture(t: u32) {}
+    pub fn delete_buffer(b: u32) {}
+    pub fn delete_vertex_array(a: u32) {}
     pub fn bind_texture(t: u32, tex: u32) {}
     pub fn active_texture(u: u32) {}
     pub fn tex_image(w: i32, h: i32, px: Option<&[u8]>) {}
     pub fn tex_sub_image(x: i32, y: i32, w: i32, h: i32, px: &[u8]) {}
     pub fn tex_parameter(p: u32, v: i32) {}
-    pub fn generate_mipmap() {}
     pub fn pixel_store(p: u32, v: i32) {}
     pub fn bind_framebuffer(f: u32) {}
     pub fn viewport(x: i32, y: i32, w: i32, h: i32) {}
     pub fn scissor(x: i32, y: i32, w: i32, h: i32) {}
     pub fn enable(c: u32) {}
     pub fn disable(c: u32) {}
+    pub fn cull_back(front_ccw: bool) {}
     pub fn blend_func(s: u32, d: u32) {}
     pub fn clear_color(r: f32, g: f32, b: f32, a: f32) {}
     pub fn clear_depth(d: f32) {}
@@ -566,6 +626,12 @@ mod api {
     pub fn delete_renderbuffer(r: u32) {}
     pub fn attach_depth_stencil(r: u32) {}
     pub fn framebuffer_ok() -> bool { true }
+    pub fn tex_image_3d(n: i32, px: &[u8]) {}
+    pub fn tex_parameter_at(target: u32, p: u32, v: i32) {}
+    pub fn generate_mipmap(target: u32) {}
+    pub fn framebuffer_texture_at(i: u32, tex: u32) {}
+    pub fn draw_buffers(n: u32) {}
+    pub fn invalidate(color: bool, depth: bool) {}
 }
 
 pub use api::*;

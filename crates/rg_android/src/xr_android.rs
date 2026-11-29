@@ -49,6 +49,20 @@ mod quest {
     fn eye_srgb_wanted() -> bool {
         prop_int(b"debug.rg.xrsrgb\0", 1) != 0
     }
+    /// fixed foveation (XR_FB_foveation): fewer pixels drawn towards the eyes'
+    /// edges. 0 none … 3 high; 2 (medium), or `adb shell setprop debug.rg.xrfov N`
+    fn foveation_wanted() -> i32 {
+        prop_int(b"debug.rg.xrfov\0", 2).clamp(0, 3)
+    }
+    /// the display's refresh rate (XR_FB_display_refresh_rate): 72 Hz, or
+    /// `adb shell setprop debug.rg.xrhz N` (80, 90, 120 where the headset has
+    /// them; 0 leaves the runtime's choice)
+    fn refresh_wanted() -> i32 {
+        prop_int(b"debug.rg.xrhz\0", 72)
+    }
+    extern "C" {
+        fn gettid() -> i32;
+    }
     const GL_FRAMEBUFFER_SRGB_EXT: u32 = 0x8DB9;
     const EGL_CONFIG_ID: i32 = 0x3028;
     const EGL_NONE: i32 = 0x3038;
@@ -154,6 +168,13 @@ mod quest {
             let mut exts = xr::ExtensionSet::default();
             exts.khr_opengl_es_enable = true;
             exts.khr_android_create_instance = have.khr_android_create_instance;
+            // Quest: foveation, the refresh rate, performance levels and the thread hints (`tune`)
+            exts.fb_swapchain_update_state = have.fb_swapchain_update_state;
+            exts.fb_foveation = have.fb_foveation && have.fb_swapchain_update_state;
+            exts.fb_foveation_configuration = have.fb_foveation_configuration && exts.fb_foveation;
+            exts.fb_display_refresh_rate = have.fb_display_refresh_rate;
+            exts.ext_performance_settings = have.ext_performance_settings;
+            exts.khr_android_thread_settings = have.khr_android_thread_settings;
             let app = xr::ApplicationInfo { application_name: "RangerGames", application_version: 1, engine_name: "RangerGames", engine_version: 1, api_version: xr::Version::new(1, 0, 0) };
             let instance = entry.create_instance(&app, &exts, &[], &platform).map_err(err("instance"))?;
             let system = instance.system(xr::FormFactor::HEAD_MOUNTED_DISPLAY).map_err(err("no headset"))?;
@@ -279,7 +300,74 @@ mod quest {
                     grip: grip_action.create_space(&session, p, xr::Posef::IDENTITY).map_err(err("grip space"))?,
                 });
             }
-            Ok(Quest { _activity: activity, instance, session, waiter, stream, space, head, blend, eyes, srgb, act, hands, running: false, events: xr::EventDataBuffer::new(), last: None })
+            let q = Quest { _activity: activity, instance, session, waiter, stream, space, head, blend, eyes, srgb, act, hands, running: false, events: xr::EventDataBuffer::new(), last: None };
+            q.tune();
+            Ok(q)
+        }
+
+        /// What a Quest runtime offers beyond the core, each where it has it (a
+        /// headset without one goes on without): fixed foveation on the eyes'
+        /// swapchains, the refresh rate, sustained high CPU and GPU levels, and
+        /// this thread marked as the renderer (it runs the game and draws). The
+        /// choices go to the log.
+        fn tune(&self) {
+            let exts = self.instance.exts();
+            let sess = self.session.as_raw();
+            let mut said: Vec<String> = Vec::new();
+            if let Some(ts) = exts.khr_android_thread_settings {
+                let r = unsafe { (ts.set_android_application_thread)(sess, xr::sys::AndroidThreadTypeKHR::RENDERER_MAIN, gettid() as u32) };
+                said.push(format!("renderer thread {:?}", r));
+            }
+            if let Some(ps) = exts.ext_performance_settings {
+                for (name, d) in [("cpu", xr::sys::PerfSettingsDomainEXT::CPU), ("gpu", xr::sys::PerfSettingsDomainEXT::GPU)] {
+                    let r = unsafe { (ps.perf_settings_set_performance_level)(sess, d, xr::sys::PerfSettingsLevelEXT::SUSTAINED_HIGH) };
+                    said.push(format!("{} sustained high {:?}", name, r));
+                }
+            }
+            if let (Some(rr), hz) = (exts.fb_display_refresh_rate, refresh_wanted()) {
+                let mut n = 0u32;
+                let mut rates = [0f32; 16];
+                let ok = unsafe { (rr.enumerate_display_refresh_rates)(sess, 0, &mut n, std::ptr::null_mut()) } == xr::sys::Result::SUCCESS
+                    && unsafe { (rr.enumerate_display_refresh_rates)(sess, (n as usize).min(16) as u32, &mut n, rates.as_mut_ptr()) } == xr::sys::Result::SUCCESS;
+                let rates = &rates[..(n as usize).min(16)];
+                // the nearest the headset has
+                if let (true, true, Some(&r)) = (ok, hz > 0, rates.iter().min_by(|a, b| (**a - hz as f32).abs().partial_cmp(&(**b - hz as f32).abs()).unwrap_or(std::cmp::Ordering::Equal))) {
+                    let res = unsafe { (rr.request_display_refresh_rate)(sess, r) };
+                    said.push(format!("{} Hz of {:?}: {:?}", r, rates, res));
+                }
+            }
+            let level = foveation_wanted();
+            if let (Some(fv), Some(up), true) = (exts.fb_foveation, exts.fb_swapchain_update_state, level > 0) {
+                let mut lv = xr::sys::FoveationLevelProfileCreateInfoFB {
+                    ty: xr::sys::FoveationLevelProfileCreateInfoFB::TYPE,
+                    next: std::ptr::null_mut(),
+                    level: xr::sys::FoveationLevelFB::from_raw(level),
+                    vertical_offset: 0.0,
+                    dynamic: xr::sys::FoveationDynamicFB::DISABLED,
+                };
+                let info = xr::sys::FoveationProfileCreateInfoFB { ty: xr::sys::FoveationProfileCreateInfoFB::TYPE, next: &mut lv as *mut _ as *mut c_void };
+                let mut profile = <xr::sys::FoveationProfileFB as xr::sys::Handle>::NULL;
+                let r = unsafe { (fv.create_foveation_profile)(sess, &info, &mut profile) };
+                if r == xr::sys::Result::SUCCESS {
+                    for e in self.eyes.iter() {
+                        let st = xr::sys::SwapchainStateFoveationFB {
+                            ty: xr::sys::SwapchainStateFoveationFB::TYPE,
+                            next: std::ptr::null_mut(),
+                            flags: xr::sys::SwapchainStateFoveationFlagsFB::EMPTY,
+                            profile,
+                        };
+                        let u = unsafe { (up.update_swapchain)(e.chain.as_raw(), &st as *const _ as *const xr::sys::SwapchainStateBaseHeaderFB) };
+                        said.push(format!("foveation {} {:?}", level, u));
+                    }
+                    // (the swapchains keep the level; the profile is not needed after)
+                    unsafe { (fv.destroy_foveation_profile)(profile) };
+                } else {
+                    said.push(format!("foveation profile {:?}", r));
+                }
+            }
+            if !said.is_empty() {
+                xr_log(&said.join(", "));
+            }
         }
 
         /// The session's state changes; false when the app should end.
@@ -464,8 +552,10 @@ mod quest {
                         GL.with(|gl| {
                             let mut gl = gl.borrow_mut();
                             gl.meshes.set(&e.scene.mtris, &e.scene.mbatches, &e.scene.menv);
-                            gl.meshes.set_gpu(&e.scene.gdraws, &e.scene.genv);
+                            gl.meshes.set_gpu(&e.scene.mgpu);
+                            gl.meshes.set_gdraws(&e.scene.gdraws, &e.scene.genv);
                             gl.blur.set(&e.scene.btris, &e.scene.blurs);
+                            gl.clouds.set(&e.scene.cloudv);
                             gl.render_eye(fbo, [0, 0, w, h], (uw as f32, uh as f32), &e.scene.tris, e.xr_panel.as_deref(), &e.xr_over, [0.0, 0.0, 0.0, 1.0], stream)
                         });
                     });

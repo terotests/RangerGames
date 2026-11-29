@@ -160,6 +160,19 @@ The app is in the headset's library under *Unknown sources*. It starts in VR
 adb shell am start -n fi.rangergames/.MainActivity --ez flat true
 ```
 
+On a Quest the app also asks the runtime, where it has the extension, for
+fixed foveation on the eyes (fewer pixels towards their edges), 72 Hz,
+sustained high CPU and GPU levels and the game thread as the renderer; the
+log line `VR: renderer thread SUCCESS, cpu sustained high …` says what it got.
+The web version asks the browser for the same foveation and 72 Hz. To try
+other settings (they apply the next time the app starts):
+
+```sh
+adb shell setprop debug.rg.xrfov 3        # foveation 0 none … 3 high (2)
+adb shell setprop debug.rg.xrhz 90        # 72 (default), 80, 90, 120; 0 the runtime's
+adb shell setprop debug.rg.xrsamples 0    # MSAA samples in the eyes (4)
+```
+
 Controllers: the trigger taps the panel or clicks a 3D object, the stick
 press, A/B and X/Y come to `onXR` as buttons, the Meta button recentres (the
 system's own).

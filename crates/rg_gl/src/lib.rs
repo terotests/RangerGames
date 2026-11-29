@@ -12,6 +12,8 @@
 
 pub mod atlas;
 pub mod blur;
+pub mod cloudnoise;
+pub mod clouds;
 pub mod gl;
 pub mod meshes;
 pub mod shaders;
@@ -240,6 +242,9 @@ pub struct Renderer {
     /// out-of-focus objects: the host sets them (rg_engine scene3d.rs `btris`,
     /// `blurs`) before `render` or `render_eye`; laid over the scene's solid triangles
     pub blur: blur::Blur,
+    /// a layer of clouds: the host sets it (rg_engine scene3d.rs `cloudv`) before
+    /// `render` or `render_eye`; laid over the scene's solid triangles, after the blurs
+    pub clouds: clouds::Clouds,
 }
 
 impl Default for Renderer {
@@ -339,6 +344,7 @@ impl Renderer {
             panel_vbo: 0,
             meshes: meshes::Meshes::default(),
             blur: blur::Blur::default(),
+            clouds: clouds::Clouds::default(),
         }
     }
 
@@ -1042,11 +1048,13 @@ impl Renderer {
         if has_tris {
             let mut err = String::new();
             self.calls += self.blur.prepare(self.tris_prog, self.tris_xf, xf, v.width, v.height, &mut err);
+            self.calls += self.clouds.prepare(xf, v.width, v.height, &mut err);
             if !err.is_empty() {
                 self.error = err;
             }
         } else {
             self.blur.clear();
+            self.clouds.clear();
         }
         gl::bind_framebuffer(self.fbo);
         self.set_viewport(v);
@@ -1181,10 +1189,10 @@ impl Renderer {
                         gl::draw_arrays(gl::TRIANGLES, 0, (ptris.len() / 54 * 3) as i32);
                         self.calls += 1;
                     }
-                    // the out-of-focus levels go over the scene's solid triangles,
-                    // before its see-through ones (`at`: where those start)
+                    // the out-of-focus levels and the clouds go over the scene's solid
+                    // triangles, before its see-through ones (`at`: where those start)
                     let end = *first + *count;
-                    let at = if self.blur.pending() { (self.blur.at() as i32).clamp(*first, end) } else { end };
+                    let at = if self.blur.pending() { self.blur.at() as i32 } else if self.clouds.pending() { self.clouds.at() as i32 } else { end }.clamp(*first, end);
                     for (from, to) in [(*first, at), (at, end)] {
                         if to > from {
                             gl::use_program(self.tris_prog);
@@ -1195,6 +1203,10 @@ impl Renderer {
                         }
                         if self.blur.pending() {
                             self.calls += self.blur.lay();
+                            gl::depth_mask(true);
+                        }
+                        if self.clouds.pending() {
+                            self.calls += self.clouds.lay();
                             gl::depth_mask(true);
                         }
                     }
@@ -1308,8 +1320,9 @@ impl Renderer {
         }
         let (_, fbo, _, _, _) = self.panel.unwrap();
         self.fbo = fbo;
-        // (the eyes' blurs are not the panel's)
+        // (the eyes' blurs and clouds are not the panel's)
         self.blur.clear();
+        self.clouds.clear();
         self.render(host, nums, strings, tris, &[], &[], v, [0.0, 0.0, 0.0, 0.0]);
         self.fbo = 0;
         gl::bind_framebuffer(0);
@@ -1363,6 +1376,7 @@ impl Renderer {
         if !painted {
             let mut err = String::new();
             self.calls += self.blur.prepare(self.tris_prog, self.tris_xf, xf, rect[2], rect[3], &mut err);
+            self.calls += self.clouds.prepare(xf, rect[2], rect[3], &mut err);
             if !err.is_empty() {
                 self.error = err;
             }
@@ -1383,7 +1397,7 @@ impl Renderer {
         gl::enable(gl::BLEND);
         gl::blend_func(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
         let tris_pass = |r: &mut Renderer, t: &[f32], depth: bool| {
-            if t.len() < 18 && !(depth && r.blur.pending()) {
+            if t.len() < 18 && !(depth && (r.blur.pending() || r.clouds.pending())) {
                 return;
             }
             if depth {
@@ -1402,7 +1416,7 @@ impl Renderer {
             gl::buffer_data(gl::ARRAY_BUFFER, tb, gl::STREAM_DRAW);
             // (the scene's: the out-of-focus levels over its solid triangles)
             let end = (t.len() / 6) as i32;
-            let at = if depth && r.blur.pending() { (r.blur.at() as i32).clamp(0, end) } else { end };
+            let at = if !depth { end } else if r.blur.pending() { r.blur.at() as i32 } else if r.clouds.pending() { r.clouds.at() as i32 } else { end }.clamp(0, end);
             for (from, to) in [(0, at), (at, end)] {
                 if to > from {
                     gl::use_program(r.tris_prog);
@@ -1412,6 +1426,10 @@ impl Renderer {
                 }
                 if depth && r.blur.pending() {
                     r.calls += r.blur.lay();
+                    gl::depth_mask(true);
+                }
+                if depth && r.clouds.pending() {
+                    r.calls += r.clouds.lay();
                     gl::depth_mask(true);
                 }
             }

@@ -76,8 +76,6 @@
       },
       uniform4fv: function (l, p, n) { if (l >= 0) g().uniform4fv(self.get(l), new Float32Array(self.memory.buffer, p >>> 0, n)); },
       create_buffer: function () { return self.put(g().createBuffer()); },
-      delete_buffer: function (b) { var o = self.get(b); if (o) { g().deleteBuffer(o); self.objs[b] = null; self.free.push(b); } },
-      delete_vertex_array: function (a) { var o = self.get(a); if (o) { g().deleteVertexArray(o); self.objs[a] = null; self.free.push(a); } },
       bind_buffer: function (t, b) { g().bindBuffer(t, self.get(b)); },
       buffer_data: function (t, p, n, usage) { g().bufferData(t, self.bytes(p, n), usage); },
       create_vertex_array: function () { return self.put(g().createVertexArray()); },
@@ -88,6 +86,8 @@
       draw_arrays: function (mode, first, count) { g().drawArrays(mode, first, count); },
       create_texture: function () { return self.put(g().createTexture()); },
       delete_texture: function (t) { var o = self.get(t); if (o) { g().deleteTexture(o); self.objs[t] = null; self.free.push(t); } },
+      delete_buffer: function (b) { var o = self.get(b); if (o) { g().deleteBuffer(o); self.objs[b] = null; self.free.push(b); } },
+      delete_vertex_array: function (a) { var o = self.get(a); if (o) { g().deleteVertexArray(o); self.objs[a] = null; self.free.push(a); } },
       bind_texture: function (t, tex) { g().bindTexture(t, self.get(tex)); },
       active_texture: function (u) { g().activeTexture(u); },
       tex_image: function (w, h, p, n) {
@@ -101,13 +101,13 @@
         gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, self.bytes(p, n));
       },
       tex_parameter: function (p, v) { g().texParameteri(g().TEXTURE_2D, p, v); },
-      generate_mipmap: function () { g().generateMipmap(g().TEXTURE_2D); },
       pixel_store: function (p, v) { g().pixelStorei(p, v); },
       bind_framebuffer: function (f) { g().bindFramebuffer(g().FRAMEBUFFER, self.get(f)); },
       viewport: function (x, y, w, h) { g().viewport(x, y, w, h); },
       scissor: function (x, y, w, h) { g().scissor(x, y, w, h); },
       enable: function (c) { g().enable(c); },
       disable: function (c) { g().disable(c); },
+      cull_back: function (ccw) { var gl = g(); gl.frontFace(ccw ? gl.CCW : gl.CW); gl.cullFace(gl.BACK); gl.enable(gl.CULL_FACE); },
       blend_func: function (s, d) { g().blendFunc(s, d); },
       clear_color: function (r, gg, b, a) { g().clearColor(r, gg, b, a); },
       clear_depth: function (d) { g().clearDepth(d); },
@@ -133,7 +133,17 @@
         return self.put(rb);
       },
       delete_renderbuffer: function (r) { var o = self.get(r); if (o) { g().deleteRenderbuffer(o); self.objs[r] = null; self.free.push(r); } },
-      framebuffer_ok: function () { var gl = g(); return gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE ? 1 : 0; }
+      framebuffer_ok: function () { var gl = g(); return gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE ? 1 : 0; },
+      // the clouds' noise and their three pictures (crates/rg_gl/src/clouds.rs)
+      tex_image_3d: function (n, p, len) {
+        var gl = g();
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, n, n, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, self.bytes(p, len));
+      },
+      tex_parameter_at: function (target, p, v) { g().texParameteri(target, p, v); },
+      generate_mipmap: function (target) { g().generateMipmap(target); },
+      framebuffer_texture_at: function (i, t) { var gl = g(); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, self.get(t), 0); },
+      draw_buffers: function (n) { var gl = g(), b = []; for (var i = 0; i < n; i++) b.push(gl.COLOR_ATTACHMENT0 + i); gl.drawBuffers(b); }
     };
   };
 

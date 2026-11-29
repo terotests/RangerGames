@@ -397,6 +397,57 @@ var rg = {
 // rg.net.links are the linked phones (each with the game it is in) and
 // rg.net.here() those in this game. rg.net.available is false when the host
 // has no way to connect (no Bluetooth); rg.net.kind is "bluetooth" or "web".
+// A page on another screen follows the game (rg.remote): an instructor's
+// laptop or tablet on the same Wi-Fi watches a diver in a headset and sends
+// instructions. rg.remote.serve({ page }) has the host serve the game's page
+// (default "remote/index.html" in the game's folder) at rg.remote.url: on
+// Android a small HTTP server in the app (port 8790, a four-digit code in
+// the path that stays the same from start to start, android/…/Remote.java),
+// on the web a blob: page in the same browser that talks over a
+// BroadcastChannel (web/js/remote.js). The page's side is in docs/remote.md.
+// rg.remote.send(data) sends any JSON
+// value to every open page; keep it small and a few times a second: the
+// host keeps only the newest lines for a page that falls behind.
+// The game hears onRemote(ev):
+//   { type: "state", state, url }  "serving" | "off" | "error" (ev.reason)
+//   { type: "open", id }  { type: "leave", id }  a page came or went
+//   { type: "message", from, data }   what a page sent
+// rg.remote.clients is how many pages are open. The server stops when
+// another game starts.
+var __remoteWait = true;   // true until __start; the options of a serve() made before it
+rg.remote = {
+  state: "off", url: "", code: "", clients: 0, reason: "",
+  serve: function (opts) {
+    opts = opts || {};
+    // called from the game's top level: the game's id comes with __start
+    if (__remoteWait) { __remoteWait = opts; return; }
+    var page = String(opts.page || "remote/index.html");
+    if (page.charAt(0) !== "/") page = "/games/" + __game + "/" + page;
+    __cmds.push(["remote", "serve", { page: page, port: opts.port || 8790 }]);
+  },
+  send: function (data) { if (rg.remote.clients > 0) __cmds.push(["remote", "send", { text: JSON.stringify(data) }]); },
+  stop: function () { __cmds.push(["remote", "stop", null]); }
+};
+function __remoteEvent(ev) {
+  if (!ev) return;
+  var out = null;
+  if (ev.type === "state") {
+    rg.remote.state = String(ev.state || "off"); rg.remote.reason = ev.reason || "";
+    rg.remote.url = ev.url || (rg.remote.state === "off" ? "" : rg.remote.url);
+    rg.remote.code = ev.code || rg.remote.code;
+    if (rg.remote.state !== "serving") rg.remote.clients = 0;
+    out = { type: "state", state: rg.remote.state, url: rg.remote.url, reason: rg.remote.reason };
+  } else if (ev.type === "open" || ev.type === "leave") {
+    rg.remote.clients = ev.clients || 0;
+    out = { type: ev.type, id: ev.id };
+  } else if (ev.type === "data") {
+    var d = null;
+    try { d = JSON.parse(ev.text); } catch (err) { d = ev.text; }
+    out = { type: "message", from: ev.from, data: d };
+  }
+  if (out && typeof onRemote === "function") onRemote(out);
+}
+
 var __net = { links: {} };
 rg.net = {
   available: false,
@@ -595,6 +646,7 @@ function __frame(arg) {
       else if (e.key === "orient") { if (typeof onOrient === "function" && data && data.m) onOrient(data.m, data.t); }
       else if (e.key === "photo" && typeof onPhoto === "function") onPhoto(data);
       else if (e.key === "net") __netEvent(data);
+      else if (e.key === "remote") __remoteEvent(data);
       else if (e.key === "store") {
         if (data && data._games) { __games = data._games; delete data._games; }
         if (typeof onStore === "function" && data) onStore(data);
@@ -737,6 +789,10 @@ function __start(arg) {
   __app = !!a.app;
   __net.links = {};
   rg.net.peers = []; rg.net.links = []; rg.net.reason = "";
+  rg.remote.state = "off"; rg.remote.url = ""; rg.remote.clients = 0; rg.remote.reason = "";
+  var rw = __remoteWait;
+  __remoteWait = false;
+  if (rw && rw !== true) rg.remote.serve(rw);
   __speech = a.speech !== false;
   rg.renderers = a.renderers || ["evg"];
   rg.store.available = !!a.store;

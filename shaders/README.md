@@ -36,13 +36,17 @@ What differs between hosts is passed as a define, not written twice:
   rg_gl `meshes.rs` and web/js/gl3d.js (WebGL2). On rg_gl (Android, Quest, the web's `?gl=1`)
   solid meshes are drawn on the GPU: their corners stay in a buffer and `gmesh.vs` places,
   lights and projects them as scene3d.rs does on the CPU, then `mesh.fs` (a hook, the same
-  `Mesh` values) or `plain.fs` (rg_shader `gpu.rs`)
+  `Mesh` values) or `plain.fs` (rg_shader `gpu.rs`). `mesh_gpu.vs` is the older, narrower
+  way (a hooked smooth mesh under plain light), used when that is off (`?gpumesh=0`)
 - `globe/globe.fs`: textured globes (draw kind 8), ray cast per pixel, with the `surface()` hook
   (`globe/surface.glsl` the engine's own); painter.js `Spheres` and
   GlSphere.java (its mesh vertex shader is made from this file's declarations: keep
   `in vec2 uv;`, `in vec3 wpos;`, `out vec4 o;` and `void main()` written as they are)
 - `splat/`: liquid and gas splats and glowing sprites (draw kind 10), used by painter.js and GlSplats.java;
   `splat/liquid.fs` wraps a `liquid()` hook, `splat/liquid.glsl` is the engine's own
+- `clouds/`: the cloud layer (`rg.three("clouds")`, docs/three.md): `march.fs` marches the clouds into
+  three small pictures (near mist, far clouds and ground shadows, depth), `lay.fs` lays them into the frame;
+  rg_gl `clouds.rs`
 - `test/lib.fs`: uses every library function, only compiled by the tests
 
 ## Tests

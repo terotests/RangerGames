@@ -54,6 +54,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ru
     private Mic mic;
     private Camera camera;
     private Bluetooth bluetooth;
+    private Remote remote;
     private Store store;
     /** dev reload from the computer (scripts/dev.sh), null when off */
     private DevLink dev;
@@ -122,6 +123,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ru
         mic = new Mic(this, input, sound);
         camera = new Camera(this, input);
         bluetooth = new Bluetooth(this, input);
+        remote = new Remote(this, input);
         store = new Store(this, input);
         // the 3D scene (GLES, depth-tested) under the 2D view, which is
         // transparent where nothing is painted
@@ -246,6 +248,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ru
         running = false;
         // (null: the activity handed over to XrActivity at once)
         if (bluetooth != null) bluetooth.destroy();
+        if (remote != null) remote.destroy();
         if (dev != null) dev.stop();
         if (thread != null) {
             try {
@@ -744,6 +747,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ru
             case "camera": camera.take(name); break;
             case "photo-delete": camera.delete(name); break;
             case "net": bluetooth.command(name, opts); break;
+            case "remote": remote.command(name, opts); break;
             case "store": store.command(name, opts); break;
             case "persist":
                 saves.edit().putString(name, args instanceof String ? (String) args : String.valueOf(args)).apply();
