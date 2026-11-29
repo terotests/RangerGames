@@ -73,12 +73,16 @@
 //!                                                        // (with layer -1 a backdrop: added at the far
 //!                                                        // end, everything else is drawn over it)
 //!                      wy,                               // a turn round world y after rx, ry, rz
+//!                      blur,                             // out of focus: how soft, in thousandths of a
+//!                                                        // radian on the screen (2 is a little, 6 a lot);
+//!                                                        // solid objects, a host that paints with GL
+//!                                                        // (`btris`); elsewhere drawn sharp
 //!                      material: { shader, u },          // a game's mesh() hook per pixel (rg.shader kind
 //!                                                        // "mesh", shaders/README.md; `mtris`)
 //!                      group })                          // objects of one group (a house) are sorted
 //!                                                        // as one thing by the group's middle, and by
 //!                                                        // layer only among themselves
-//! rg.three("set",    { id, x, y, z, rx, ry, rz, wy, sx, sy, sz, color, visible, shiny, opacity,
+//! rg.three("set",    { id, x, y, z, rx, ry, rz, wy, sx, sy, sz, color, visible, shiny, opacity, blur,
 //!                      heights,                          // a heightfield's new heights
 //!                      puffs })                          // a "puffs" object's puffs (one call for all)
 //! rg.three("remove", { id })
@@ -685,6 +689,8 @@ struct Obj {
     layer: i32,
     /// a turn round world y applied after the object's own rx, ry, rz
     wy: f64,
+    /// out of focus by this much (the blur's sigma in thousandths of a radian), 0: sharp
+    blur: f64,
     /// 0: none; objects of one group sort against others as one thing
     group: i32,
     /// a "puffs" object: x, y, z (from `pos`), radius, alpha, brightness a puff
@@ -1193,6 +1199,20 @@ pub struct Scene {
     /// sun's way x, y, z, its colour r, g, b, the sky r, g, b, caustics,
     /// caustic scale
     pub menv: Vec<f32>,
+    /// the host draws out-of-focus objects (`btris`; set by the engine every frame)
+    pub blur_ok: bool,
+    /// The objects that are out of focus (`blur` above 0, solid), as `tris`, level by
+    /// level: objects about as soft as each other share a level. The host (rg_gl
+    /// blur.rs) paints each level into a small picture of its own, blurs it and lays
+    /// it over the solid triangles of `tris`, the far levels first.
+    pub btris: Vec<f32>,
+    /// `btris`' levels: where in `tris` (a float index) the see-through triangles
+    /// start (the levels go before them), how many levels, then 8 numbers a level:
+    /// its first float and its end in `btris`, the blur's sigma in the view's units,
+    /// the depth it is laid at (a little nearer than its nearest corner, so that a
+    /// sharp thing in front of it stays in front and the ground under it does not
+    /// cut its soft edge), and its box on the screen (x0, y0, x1, y1 in units)
+    pub blurs: Vec<f32>,
     /// the directional lights for `ptris` (at most 4), 8 floats each: the way
     /// to the light x, y, z (unit), intensity, colour r, g, b, the glint's
     /// strength (intensity, at most 1.5); then the fog's colour r, g, b and 0
@@ -1341,6 +1361,9 @@ impl Scene {
             mesh_ok: false,
             mtris: Vec::new(),
             mbatches: Vec::new(),
+            blur_ok: false,
+            btris: Vec::new(),
+            blurs: Vec::new(),
             menv: Vec::new(),
             ptris: Vec::new(),
             plights: Vec::new(),
@@ -1487,6 +1510,7 @@ impl Scene {
                     opacity: a.get("opacity").as_num(1.0).clamp(0.0, 1.0),
                     layer: a.get("layer").as_num(0.0) as i32,
                     wy: a.get("wy").as_num(0.0),
+                    blur: a.get("blur").as_num(0.0).clamp(0.0, 50.0),
                     group: a.get("group").as_num(0.0) as i32,
                     puffs: a.get("puffs").items().iter().map(|v| v.as_num(0.0)).collect(),
                     dust: shape == "dust",
@@ -1539,6 +1563,9 @@ impl Scene {
                     }
                     if !a.get("env").is_null() {
                         o.env = a.get("env").as_num(0.0).clamp(0.0, 1.0);
+                    }
+                    if !a.get("blur").is_null() {
+                        o.blur = a.get("blur").as_num(0.0).clamp(0.0, 50.0);
                     }
                     if !a.get("opacity").is_null() {
                         o.opacity = a.get("opacity").as_num(1.0).clamp(0.0, 1.0);
@@ -1805,6 +1832,8 @@ impl Scene {
     pub fn render(&mut self, out: &mut DrawStream, w: f64, h: f64) {
         self.drawn = 0;
         self.tris.clear();
+        self.btris.clear();
+        self.blurs.clear();
         self.ptris.clear();
         self.plights.clear();
         self.mtris.clear();
@@ -1835,6 +1864,8 @@ impl Scene {
     /// a symmetric view (`Eye::symmetric`): its units are `eye.size()`.
     pub fn render_eye_stream(&mut self, eye: crate::xr::Eye, out: &mut DrawStream) {
         self.tris.clear();
+        self.btris.clear();
+        self.blurs.clear();
         self.mtris.clear();
         self.mbatches.clear();
         if !self.active {
@@ -1892,7 +1923,7 @@ impl Scene {
         if self.gl && self.globe.is_none() && self.planets.is_empty() && self.stars.is_empty() {
             self.render_gl(w, h, true);
             if self.unified {
-                out.scene_layer3d(0, if self.split_through { self.through_from() } else { self.tris.len() }, !self.ptris.is_empty());
+                out.scene_layer3d(0, if self.split_through { self.through_from() } else { self.tris.len() }, !self.ptris.is_empty(), !self.btris.is_empty());
             }
             self.render_splats(out, w, h);
             return;
@@ -1959,7 +1990,7 @@ impl Scene {
         if self.gl && self.unified {
             // the objects in front of the sky, the globes and the stars, depth-tested
             self.render_gl(w, h, false);
-            out.scene_layer3d(0, if self.split_through { self.through_from() } else { self.tris.len() }, !self.ptris.is_empty());
+            out.scene_layer3d(0, if self.split_through { self.through_from() } else { self.tris.len() }, !self.ptris.is_empty(), !self.btris.is_empty());
             self.render_splats(out, w, h);
             return;
         }
@@ -2359,6 +2390,8 @@ impl Scene {
     /// instead (`needs_stream`, `render_eye_stream`).
     pub fn render_eye(&mut self, eye: crate::xr::Eye) {
         self.tris.clear();
+        self.btris.clear();
+        self.blurs.clear();
         self.mtris.clear();
         self.mbatches.clear();
         if !self.active || self.globe.is_some() || !self.planets.is_empty() || !self.stars.is_empty() {
@@ -2553,6 +2586,9 @@ impl Scene {
             }
         }
         let mut drawn = 0;
+        // the out-of-focus objects' triangles, each with its blur (sigma in units)
+        let mut soft: Vec<(f64, Vec<f32>)> = Vec::new();
+        let scene_phong = phong;
         let mut glow: Vec<(f64, Vec<V3>, V3)> = Vec::new();
         // burst sparks: added triangles, a colour a corner (no order needed)
         let mut sparks: Vec<f32> = Vec::new();
@@ -2567,6 +2603,12 @@ impl Scene {
             if o.opacity <= 0.0 {
                 continue;
             }
+            // out of focus (a blur under a third of a unit would not show): its solid
+            // faces are lit at the corners and kept apart (`btris`)
+            let sigma = o.blur * 0.001 * focal;
+            let blurred = self.blur_ok && sigma >= 0.3 && o.opacity >= 1.0;
+            let phong = scene_phong && !blurred;
+            let soft_from = tris.len();
             // puffs: see-through rings, added like the other see-through faces
             for pf in o.puffs.chunks_exact(if o.dust { 8 } else { 6 }) {
                 let c = add(o.pos, [pf[0], pf[1], pf[2]]);
@@ -2656,7 +2698,7 @@ impl Scene {
             let mut vlit: Vec<Option<V3>> = vec![None; vn.len()];
             let mut vhook: Vec<Option<[f32; 18]>> = vec![None; vn.len()];
             // a game's mesh() hook (rg.shader kind "mesh")
-            let mkey = if self.mesh_ok && !o.shader.is_empty() { self.shader_key(&o.shader) } else { "" };
+            let mkey = if self.mesh_ok && !o.shader.is_empty() && !blurred { self.shader_key(&o.shader) } else { "" };
             // A smooth, solid, lit mesh (a rock of 20 000 triangles): a corner goes to the
             // screen and gets its light once, not once for each triangle round it, and a
             // triangle that faces the eye with all of it in front of the near plane is
@@ -2926,6 +2968,9 @@ impl Scene {
                 }
                 drawn += 1;
             }
+            if blurred && tris.len() > soft_from {
+                soft.push((sigma, tris.drain(soft_from..).collect()));
+            }
         }
         glow.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         let t0 = tris.len();
@@ -2938,6 +2983,43 @@ impl Scene {
         }
         self.through_back = back;
         tris.extend_from_slice(&sparks);
+        // the out-of-focus objects by levels: those about as soft as each other
+        // (within a quarter) together, at most four levels, the far ones first
+        self.btris.clear();
+        self.blurs.clear();
+        if !soft.is_empty() {
+            soft.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            // (sigma of its first object, the objects' sigmas summed, how many, triangles)
+            let mut levels: Vec<(f64, f64, f64, Vec<f32>)> = Vec::new();
+            for (sg, t) in soft {
+                let full = levels.len() >= 4;
+                match levels.last_mut() {
+                    Some(l) if sg <= l.0 * 1.25 || full => {
+                        l.1 += sg;
+                        l.2 += 1.0;
+                        l.3.extend_from_slice(&t);
+                    }
+                    _ => levels.push((sg, sg, 1.0, t)),
+                }
+            }
+            let nearest = |t: &[f32]| t.chunks_exact(6).fold(f32::MAX, |m, c| m.min(c[2]));
+            levels.sort_by(|a, b| nearest(&b.3).partial_cmp(&nearest(&a.3)).unwrap_or(std::cmp::Ordering::Equal));
+            // laid 7 % nearer than its nearest corner (depth is a - b / z)
+            let a = (1.0 / dn) / (1.0 / dn - 1.0 / df);
+            self.blurs.extend_from_slice(&[t0 as f32, levels.len() as f32]);
+            for (_, sum, n, t) in levels.iter() {
+                let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                for c in t.chunks_exact(6) {
+                    x0 = x0.min(c[0]); x1 = x1.max(c[0]);
+                    y0 = y0.min(c[1]); y1 = y1.max(c[1]);
+                }
+                let dmin = nearest(t) as f64;
+                let lay = (dmin - 0.07 * (a - dmin)).max(0.0);
+                let from = self.btris.len();
+                self.btris.extend_from_slice(t);
+                self.blurs.extend_from_slice(&[from as f32, self.btris.len() as f32, (sum / n) as f32, lay as f32, x0, y0, x1, y1]);
+            }
+        }
         self.drawn = drawn;
         self.tris = tris;
         self.ptris = ptris;
@@ -3232,6 +3314,51 @@ mod mesh_tests {
         let first_solid = corners.iter().position(|c| c[2] < 1.5).unwrap();
         let last_cap = corners.iter().rposition(|c| c[2] >= 1.5 && c[3] == 0.0).unwrap();
         assert!(last_cap < first_solid);
+    }
+
+    #[test]
+    fn out_of_focus_objects_go_to_levels_of_their_own() {
+        let mut sc = Scene::new();
+        sc.command("camera", &rg_core::json::parse(r#"{ "x": 0, "y": 0, "z": 10, "lookAt": [0, 0, 0] }"#));
+        sc.command("add", &rg_core::json::parse(r##"{ "id": "near", "shape": "box", "size": [1], "color": "#ff0000" }"##));
+        sc.command("add", &rg_core::json::parse(r##"{ "id": "mid", "shape": "box", "size": [1], "x": 2, "z": -20, "color": "#00ff00", "blur": 3 }"##));
+        sc.command("add", &rg_core::json::parse(r##"{ "id": "mid2", "shape": "box", "size": [1], "x": -2, "z": -22, "color": "#00ff00", "blur": 3.3 }"##));
+        sc.command("add", &rg_core::json::parse(r##"{ "id": "far", "shape": "box", "size": [1], "z": -60, "color": "#0000ff", "blur": 8 }"##));
+        sc.command("add", &rg_core::json::parse(r##"{ "id": "flame", "shape": "box", "size": [1], "x": 3, "color": "#ffff00", "emissive": true, "opacity": 0.5 }"##));
+        sc.gl = true;
+        sc.unified = true;
+        // a host that cannot blur: everything in the plain triangles, sharp
+        let mut out = DrawStream::new();
+        sc.render(&mut out, 400.0, 400.0);
+        let all = sc.tris.len();
+        assert!(sc.btris.is_empty() && sc.blurs.is_empty());
+        sc.blur_ok = true;
+        let mut out = DrawStream::new();
+        sc.render(&mut out, 400.0, 400.0);
+        assert_eq!(sc.tris.len() + sc.btris.len(), all);
+        // two levels (3 and 3.3 together), the far one first; laid before the flame's triangles
+        assert_eq!(sc.blurs.len(), 2 + 2 * 8, "{:?}", sc.blurs);
+        assert_eq!(sc.blurs[1], 2.0);
+        let at = sc.blurs[0] as usize;
+        assert!(at < sc.tris.len() && sc.tris[at + 2] >= 1.5 && sc.tris[..at].chunks(6).all(|c| c[2] <= 1.0));
+        let (far, mid) = (&sc.blurs[2..10], &sc.blurs[10..18]);
+        assert_eq!((far[0], far[1], mid[0], mid[1]), (0.0, mid[0], far[1], sc.btris.len() as f32));
+        // sigma in units: thousandths of a radian times the focal length
+        let focal = 200.0 / (sc.fov.to_radians() / 2.0).tan();
+        assert!((far[2] as f64 - 0.008 * focal).abs() < 1e-3 && (mid[2] as f64 - 0.00315 * focal).abs() < 1e-3, "{:?}", sc.blurs);
+        // laid nearer than its own nearest corner, farther than the sharp box
+        let nearest = |t: &[f32]| t.chunks(6).fold(f32::MAX, |m, c| m.min(c[2]));
+        assert!(mid[3] < nearest(&sc.btris[mid[0] as usize..]) && far[3] < nearest(&sc.btris[..far[1] as usize]) && mid[3] < far[3]);
+        let sharp = sc.tris[..at].chunks(6).filter(|c| c[3] > 0.5 && c[4] < 0.2).fold(0.0f32, |m, c| m.max(c[2]));
+        assert!(sharp > 0.0 && sharp < mid[3], "{} {}", sharp, mid[3]);
+        // the box on the screen holds the level's corners
+        assert!(mid[4] < 200.0 && mid[6] > 200.0 && mid[4] < mid[6] && mid[5] < mid[7]);
+        // the layer says so (h 1)
+        assert!(out.nums.chunks(23).any(|h| h[0] == 9.0 && h[4] == 1.0));
+        // a blur too small to show stays sharp
+        sc.command("set", &rg_core::json::parse(r#"{ "id": "far", "blur": 0.05 }"#));
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        assert_eq!(sc.blurs[1], 1.0);
     }
 
     #[test]
