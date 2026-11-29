@@ -84,6 +84,8 @@
       attrib_pointer: function (i, size, t, norm, stride, off) { g().vertexAttribPointer(i, size, t, !!norm, stride, off); },
       draw_elements: function (mode, count, off) { g().drawElements(mode, count, g().UNSIGNED_INT, off); },
       draw_arrays: function (mode, first, count) { g().drawArrays(mode, first, count); },
+      draw_arrays_instanced: function (mode, first, count, n) { g().drawArraysInstanced(mode, first, count, n); },
+      attrib_divisor: function (i, d) { g().vertexAttribDivisor(i, d); },
       create_texture: function () { return self.put(g().createTexture()); },
       delete_texture: function (t) { var o = self.get(t); if (o) { g().deleteTexture(o); self.objs[t] = null; self.free.push(t); } },
       delete_buffer: function (b) { var o = self.get(b); if (o) { g().deleteBuffer(o); self.objs[b] = null; self.free.push(b); } },

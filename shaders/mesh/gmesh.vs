@@ -13,9 +13,16 @@ layout(location = 2) in vec3 a_lp;   // where its light is worked out: itself, o
 layout(location = 3) in vec3 a_col;  // its colour
 layout(location = 4) in vec2 a_uv;   // its place on the picture
 layout(location = 5) in vec2 a_su;   // the sun reaching it (0..1), unlit (1) or lit (0)
+// the object (one an instance, so that many alike are one draw): its units
+// to the world minus the eye (columns, place), its normals' matrix
+layout(location = 6) in vec3 rg_m0;
+layout(location = 7) in vec3 rg_m1;
+layout(location = 8) in vec3 rg_m2;
+layout(location = 9) in vec3 rg_mt;
+layout(location = 10) in vec3 rg_n0;
+layout(location = 11) in vec3 rg_n1;
+layout(location = 12) in vec3 rg_n2;
 uniform vec4 xf;
-// the object: its units to the world minus the eye (columns, place), its normals' matrix
-uniform vec3 rg_m0, rg_m1, rg_m2, rg_mt, rg_n0, rg_n1, rg_n2;
 // shiny, env, depth bias, the water's surface (1); the picture's repeat
 uniform vec4 rg_mat;
 uniform vec2 rg_uvk;

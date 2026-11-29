@@ -44,9 +44,13 @@ fn main() {
         }
         times.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let s = &e.scene;
-        println!("{}: median {:.2} ms, mean {:.2} ms; tris {} corners, hooked {} corners, gpu draws {}",
+        // the host draws objects of one mesh, program and uniforms as one instanced draw
+        let mut kinds: Vec<(u64, &str, &str, &str)> = s.gdraws.iter().map(|d| (d.mesh.id, d.key.as_str(), d.uniforms.as_str(), d.texture.as_str())).collect();
+        kinds.sort();
+        kinds.dedup();
+        println!("{}: median {:.2} ms, mean {:.2} ms; tris {} corners, hooked {} corners, gpu objects {} in {} instanced draws",
             if gpu { "GPU" } else { "CPU" }, times[times.len() / 2], times.iter().sum::<f64>() / times.len() as f64,
-            s.tris.len() / 6, s.mtris.len() / 27, s.gdraws.len());
+            s.tris.len() / 6, s.mtris.len() / 27, s.gdraws.len(), kinds.len());
     }
 }
 
