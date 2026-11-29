@@ -10,6 +10,15 @@ pub const TRIANGLES: u32 = 0x0004;
 pub const ARRAY_BUFFER: u32 = 0x8892;
 pub const ELEMENT_ARRAY_BUFFER: u32 = 0x8893;
 pub const STREAM_DRAW: u32 = 0x88E0;
+pub const DYNAMIC_DRAW: u32 = 0x88E8;
+pub const TEXTURE_2D_ARRAY: u32 = 0x8C1A;
+pub const TEXTURE2: u32 = 0x84C2;
+pub const DEPTH_COMPONENT24: u32 = 0x81A6;
+pub const DEPTH_ATTACHMENT: u32 = 0x8D00;
+pub const TEXTURE_COMPARE_MODE: u32 = 0x884C;
+pub const TEXTURE_COMPARE_FUNC: u32 = 0x884D;
+pub const COMPARE_REF_TO_TEXTURE: i32 = 0x884E;
+pub const FRONT_FACE: u32 = 0x0B46;
 pub const STATIC_DRAW: u32 = 0x88E4;
 pub const FLOAT: u32 = 0x1406;
 pub const UNSIGNED_BYTE: u32 = 0x1401;
@@ -18,6 +27,7 @@ pub const VERTEX_SHADER: u32 = 0x8B31;
 pub const FRAGMENT_SHADER: u32 = 0x8B30;
 pub const TEXTURE_2D: u32 = 0x0DE1;
 pub const TEXTURE0: u32 = 0x84C0;
+pub const TEXTURE1: u32 = 0x84C1;
 pub const RGBA: u32 = 0x1908;
 pub const RGBA8: u32 = 0x8058;
 pub const TEXTURE_MIN_FILTER: u32 = 0x2801;
@@ -98,6 +108,8 @@ mod sys {
         pub fn glVertexAttribPointer(i: u32, size: i32, t: u32, norm: u8, stride: i32, off: *const u8);
         pub fn glDrawElements(mode: u32, count: i32, t: u32, off: *const u8);
         pub fn glDrawArrays(mode: u32, first: i32, count: i32);
+        pub fn glDrawArraysInstanced(mode: u32, first: i32, count: i32, n: i32);
+        pub fn glVertexAttribDivisor(i: u32, d: u32);
         pub fn glGenTextures(n: i32, out: *mut u32);
         pub fn glDeleteTextures(n: i32, t: *const u32);
         pub fn glBindTexture(t: u32, tex: u32);
@@ -141,6 +153,8 @@ mod sys {
         pub fn glTexImage3D(t: u32, level: i32, ifmt: i32, w: i32, h: i32, d: i32, border: i32, fmt: u32, ty: u32, px: *const u8);
         pub fn glGenerateMipmap(t: u32);
         pub fn glDrawBuffers(n: i32, bufs: *const u32);
+        pub fn glTexStorage3D(t: u32, levels: i32, ifmt: u32, w: i32, h: i32, d: i32);
+        pub fn glTexStorage2D(t: u32, levels: i32, ifmt: u32, w: i32, h: i32);
     }
     #[link(name = "EGL")]
     extern "C" {
@@ -227,6 +241,8 @@ mod api {
     }
     pub fn draw_elements(mode: u32, count: i32, off: usize) { unsafe { glDrawElements(mode, count, super::UNSIGNED_INT, off as *const u8) } }
     pub fn draw_arrays(mode: u32, first: i32, count: i32) { unsafe { glDrawArrays(mode, first, count) } }
+    pub fn draw_arrays_instanced(mode: u32, first: i32, count: i32, n: i32) { unsafe { glDrawArraysInstanced(mode, first, count, n) } }
+    pub fn attrib_divisor(i: u32, d: u32) { unsafe { glVertexAttribDivisor(i, d) } }
     pub fn create_texture() -> u32 {
         let mut t = 0;
         unsafe { glGenTextures(1, &mut t) };
@@ -333,6 +349,63 @@ mod api {
             Some((core::mem::transmute::<*const core::ffi::c_void, FbTexMs>(a), core::mem::transmute::<*const core::ffi::c_void, RbStoreMs>(b)))
         }
     }
+    // OVR_multiview2 (Quest): one pass draws into both layers of a texture
+    // array, a vertex shader running once per layer with gl_ViewID_OVR;
+    // with OVR_multiview_multisampled_render_to_texture also with several
+    // samples a pixel in the tile memory, as framebuffer_texture_ms.
+    type FbMv = unsafe extern "C" fn(u32, u32, u32, i32, i32, i32);
+    type FbMvMs = unsafe extern "C" fn(u32, u32, u32, i32, i32, i32, i32);
+    /// layers `base`… `base + n - 1` of texture array `tex` as the bound
+    /// framebuffer's `attach` (COLOR_ATTACHMENT0, DEPTH_STENCIL_ATTACHMENT),
+    /// drawn with `samples` a pixel (0: one); false without the extension
+    pub fn framebuffer_multiview(attach: u32, tex: u32, samples: i32, base: i32, n: i32) -> bool {
+        unsafe {
+            if samples > 1 {
+                if !has_extension("GL_OVR_multiview_multisampled_render_to_texture") {
+                    return false;
+                }
+                let f = eglGetProcAddress(b"glFramebufferTextureMultisampleMultiviewOVR\0".as_ptr());
+                if f.is_null() {
+                    return false;
+                }
+                core::mem::transmute::<*const core::ffi::c_void, FbMvMs>(f)(super::FRAMEBUFFER, attach, tex, 0, samples, base, n);
+            } else {
+                if !has_extension("GL_OVR_multiview2") {
+                    return false;
+                }
+                let f = eglGetProcAddress(b"glFramebufferTextureMultiviewOVR\0".as_ptr());
+                if f.is_null() {
+                    return false;
+                }
+                core::mem::transmute::<*const core::ffi::c_void, FbMv>(f)(super::FRAMEBUFFER, attach, tex, 0, base, n);
+            }
+        }
+        true
+    }
+    /// a size × size depth texture for a shadow map (24 bits, compared when
+    /// sampled: sampler2DShadow, linear: 2 × 2 taps blended), bound
+    pub fn create_shadow_map(size: i32) -> u32 {
+        let mut t = 0;
+        unsafe {
+            glGenTextures(1, &mut t);
+            glBindTexture(super::TEXTURE_2D, t);
+            glTexStorage2D(super::TEXTURE_2D, 1, super::DEPTH_COMPONENT24, size, size);
+        }
+        super::shadow_params();
+        t
+    }
+    /// the bound framebuffer's depth: the texture's level 0
+    pub fn framebuffer_depth(tex: u32) { unsafe { glFramebufferTexture2D(super::FRAMEBUFFER, super::DEPTH_ATTACHMENT, super::TEXTURE_2D, tex, 0) } }
+    /// a texture array of `layers` layers w × h of `ifmt` (RGBA8, DEPTH24_STENCIL8), no mipmaps
+    pub fn create_texture_array(w: i32, h: i32, layers: i32, ifmt: u32) -> u32 {
+        let mut t = 0;
+        unsafe {
+            glGenTextures(1, &mut t);
+            glBindTexture(super::TEXTURE_2D_ARRAY, t);
+            glTexStorage3D(super::TEXTURE_2D_ARRAY, 1, ifmt, w, h, layers);
+        }
+        t
+    }
     /// whether the GL context has the extension `name` (e.g. "GL_EXT_sRGB_write_control")
     pub fn has_extension(name: &str) -> bool {
         unsafe {
@@ -430,6 +503,8 @@ mod sys {
         pub fn attrib_pointer(i: u32, size: i32, t: u32, norm: u32, stride: i32, off: usize);
         pub fn draw_elements(mode: u32, count: i32, off: usize);
         pub fn draw_arrays(mode: u32, first: i32, count: i32);
+        pub fn draw_arrays_instanced(mode: u32, first: i32, count: i32, n: i32);
+        pub fn attrib_divisor(i: u32, d: u32);
         pub fn create_texture() -> u32;
         pub fn delete_texture(t: u32);
         pub fn delete_buffer(b: u32);
@@ -462,6 +537,10 @@ mod sys {
         pub fn create_framebuffer() -> u32;
         pub fn delete_framebuffer(f: u32);
         pub fn framebuffer_texture(tex: u32);
+        pub fn framebuffer_multiview(attach: u32, tex: u32, samples: i32, base: i32, n: i32) -> u32;
+        pub fn create_texture_array(w: i32, h: i32, layers: i32, ifmt: u32) -> u32;
+        pub fn create_shadow_map(size: i32) -> u32;
+        pub fn framebuffer_depth(tex: u32);
         pub fn create_depth_stencil(w: i32, h: i32) -> u32;
         pub fn delete_renderbuffer(r: u32);
         pub fn framebuffer_ok() -> u32;
@@ -508,6 +587,8 @@ mod api {
     pub fn attrib_pointer(i: u32, size: i32, t: u32, norm: bool, stride: i32, off: usize) { unsafe { sys::attrib_pointer(i, size, t, norm as u32, stride, off) } }
     pub fn draw_elements(mode: u32, count: i32, off: usize) { unsafe { sys::draw_elements(mode, count, off) } }
     pub fn draw_arrays(mode: u32, first: i32, count: i32) { unsafe { sys::draw_arrays(mode, first, count) } }
+    pub fn draw_arrays_instanced(mode: u32, first: i32, count: i32, n: i32) { unsafe { sys::draw_arrays_instanced(mode, first, count, n) } }
+    pub fn attrib_divisor(i: u32, d: u32) { unsafe { sys::attrib_divisor(i, d) } }
     pub fn create_texture() -> u32 { unsafe { sys::create_texture() } }
     pub fn delete_texture(t: u32) { unsafe { sys::delete_texture(t) } }
     pub fn delete_buffer(b: u32) { unsafe { sys::delete_buffer(b) } }
@@ -545,6 +626,14 @@ mod api {
     pub fn create_framebuffer() -> u32 { unsafe { sys::create_framebuffer() } }
     pub fn delete_framebuffer(f: u32) { unsafe { sys::delete_framebuffer(f) } }
     pub fn framebuffer_texture(tex: u32) { unsafe { sys::framebuffer_texture(tex) } }
+    pub fn framebuffer_multiview(attach: u32, tex: u32, samples: i32, base: i32, n: i32) -> bool { unsafe { sys::framebuffer_multiview(attach, tex, samples, base, n) != 0 } }
+    pub fn create_texture_array(w: i32, h: i32, layers: i32, ifmt: u32) -> u32 { unsafe { sys::create_texture_array(w, h, layers, ifmt) } }
+    pub fn create_shadow_map(size: i32) -> u32 {
+        let t = unsafe { sys::create_shadow_map(size) };
+        super::shadow_params();
+        t
+    }
+    pub fn framebuffer_depth(tex: u32) { unsafe { sys::framebuffer_depth(tex) } }
     pub fn create_depth_stencil(w: i32, h: i32) -> u32 { unsafe { sys::create_depth_stencil(w, h) } }
     pub fn delete_renderbuffer(r: u32) { unsafe { sys::delete_renderbuffer(r) } }
     pub fn framebuffer_ok() -> bool { unsafe { sys::framebuffer_ok() != 0 } }
@@ -587,6 +676,8 @@ mod api {
     pub fn attrib_pointer(i: u32, size: i32, t: u32, norm: bool, stride: i32, off: usize) {}
     pub fn draw_elements(mode: u32, count: i32, off: usize) {}
     pub fn draw_arrays(mode: u32, first: i32, count: i32) {}
+    pub fn draw_arrays_instanced(mode: u32, first: i32, count: i32, n: i32) {}
+    pub fn attrib_divisor(i: u32, d: u32) {}
     pub fn create_texture() -> u32 {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -622,6 +713,10 @@ mod api {
     pub fn create_framebuffer() -> u32 { 1 }
     pub fn delete_framebuffer(f: u32) {}
     pub fn framebuffer_texture(tex: u32) {}
+    pub fn framebuffer_multiview(attach: u32, tex: u32, samples: i32, base: i32, n: i32) -> bool { false }
+    pub fn create_texture_array(w: i32, h: i32, layers: i32, ifmt: u32) -> u32 { 1 }
+    pub fn create_shadow_map(size: i32) -> u32 { 1 }
+    pub fn framebuffer_depth(tex: u32) {}
     pub fn create_depth_stencil(w: i32, h: i32) -> u32 { 1 }
     pub fn delete_renderbuffer(r: u32) {}
     pub fn attach_depth_stencil(r: u32) {}
@@ -635,3 +730,14 @@ mod api {
 }
 
 pub use api::*;
+
+/// The bound texture as a shadow map: compared when sampled (LEQUAL),
+/// linear (2 × 2 compares blended), clamped.
+fn shadow_params() {
+    tex_parameter(TEXTURE_MIN_FILTER, LINEAR);
+    tex_parameter(TEXTURE_MAG_FILTER, LINEAR);
+    tex_parameter(TEXTURE_WRAP_S, CLAMP_TO_EDGE);
+    tex_parameter(TEXTURE_WRAP_T, CLAMP_TO_EDGE);
+    tex_parameter(TEXTURE_COMPARE_MODE, COMPARE_REF_TO_TEXTURE);
+    tex_parameter(TEXTURE_COMPARE_FUNC, LEQUAL as i32);
+}

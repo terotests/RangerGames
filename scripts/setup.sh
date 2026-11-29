@@ -13,7 +13,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 RANGER_REV=e4e275e9d3d33da249572cca14774011a210c670
-CE_REV=a0eaa817a482a0dc537550644f937d396999b0f8
+CE_REV=c4babe319248ac36ecb910aab9566337a2653051
 RT_REV=fcab8e3a1951c2162d58e4d6b54c8487880b0613
 mkdir -p .deps
 

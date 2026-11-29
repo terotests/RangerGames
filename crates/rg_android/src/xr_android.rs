@@ -237,6 +237,19 @@ mod quest {
         }
     }
 
+    /// Both eyes in one swapchain of two layers, drawn in one pass
+    /// (OVR_multiview2): each image's framebuffer of both layers, and of each
+    /// layer alone (for an eye that needs a pass of its own: planets, depth
+    /// of field, clouds), one depth texture array for all.
+    struct Multiview {
+        chain: xr::Swapchain<xr::OpenGlEs>,
+        fbos: Vec<u32>,
+        layers: Vec<[u32; 2]>,
+        depth: u32,
+        w: i32,
+        h: i32,
+    }
+
     struct Eye {
         chain: xr::Swapchain<xr::OpenGlEs>,
         fbos: Vec<u32>,
@@ -275,6 +288,8 @@ mod quest {
         head: xr::Space,
         blend: xr::EnvironmentBlendMode,
         eyes: Vec<Eye>,
+        /// both eyes in one pass instead of `eyes` (`adb shell setprop debug.rg.multiview 0`: off)
+        mv: Option<Multiview>,
         /// the eye images are sRGB: write the painter's colours unconverted
         srgb: bool,
         act: Actions,
@@ -372,7 +387,60 @@ mod quest {
             // the chip, resolved as each tile is written): smooth edges on the
             // ships and shapes against space; the swapchain images stay 1 sample
             let samples = rg_gl::gl::ms_samples(eye_samples_wanted());
-            for v in instance.enumerate_view_configuration_views(system, VIEW).map_err(err("views"))? {
+            let vcv = instance.enumerate_view_configuration_views(system, VIEW).map_err(err("views"))?;
+            let mut mv = None;
+            if vcv.len() == 2
+                && vcv[0].recommended_image_rect_width == vcv[1].recommended_image_rect_width
+                && vcv[0].recommended_image_rect_height == vcv[1].recommended_image_rect_height
+                && prop_int(b"debug.rg.multiview\0", 1) != 0
+                && rg_gl::gl::has_extension("GL_OVR_multiview2")
+                && (samples < 2 || rg_gl::gl::has_extension("GL_OVR_multiview_multisampled_render_to_texture"))
+            {
+                let (w, h) = (vcv[0].recommended_image_rect_width, vcv[0].recommended_image_rect_height);
+                let chain = session
+                    .create_swapchain(&xr::SwapchainCreateInfo {
+                        create_flags: xr::SwapchainCreateFlags::EMPTY,
+                        usage_flags: xr::SwapchainUsageFlags::COLOR_ATTACHMENT | xr::SwapchainUsageFlags::SAMPLED,
+                        format,
+                        sample_count: 1,
+                        width: w,
+                        height: h,
+                        face_count: 1,
+                        array_size: 2,
+                        mip_count: 1,
+                    })
+                    .map_err(err("swapchain"))?;
+                let images = chain.enumerate_images().map_err(err("swapchain images"))?;
+                let depth = rg_gl::gl::create_texture_array(w as i32, h as i32, 2, rg_gl::gl::DEPTH24_STENCIL8);
+                let (mut fbos, mut layers, mut ok) = (Vec::new(), Vec::new(), true);
+                let attach = |img: u32, base: i32, n: i32| -> (u32, bool) {
+                    let f = rg_gl::gl::create_framebuffer();
+                    rg_gl::gl::bind_framebuffer(f);
+                    let a = rg_gl::gl::framebuffer_multiview(rg_gl::gl::COLOR_ATTACHMENT0, img, samples, base, n);
+                    let b = rg_gl::gl::framebuffer_multiview(rg_gl::gl::DEPTH_STENCIL_ATTACHMENT, depth, samples, base, n);
+                    (f, a && b && rg_gl::gl::framebuffer_ok())
+                };
+                for img in images {
+                    let (f, a) = attach(img, 0, 2);
+                    let (l0, b) = attach(img, 0, 1);
+                    let (l1, c) = attach(img, 1, 1);
+                    ok &= a && b && c;
+                    fbos.push(f);
+                    layers.push([l0, l1]);
+                }
+                rg_gl::gl::bind_framebuffer(0);
+                if ok {
+                    xr_log(&format!("VR: both eyes in one pass (multiview), {} x {}, {} samples", w, h, samples));
+                    mv = Some(Multiview { chain, fbos, layers, depth, w: w as i32, h: h as i32 });
+                } else {
+                    xr_log("VR: multiview framebuffers not complete, each eye on its own");
+                    for f in fbos.iter().chain(layers.iter().flatten()) {
+                        rg_gl::gl::delete_framebuffer(*f);
+                    }
+                    rg_gl::gl::delete_texture(depth);
+                }
+            }
+            for v in vcv.into_iter().filter(|_| mv.is_none()) {
                 let (w, h) = (v.recommended_image_rect_width, v.recommended_image_rect_height);
                 let chain = session
                     .create_swapchain(&xr::SwapchainCreateInfo {
@@ -467,7 +535,7 @@ mod quest {
                     grip: grip_action.create_space(&session, p, xr::Posef::IDENTITY).map_err(err("grip space"))?,
                 });
             }
-            let q = Quest { _activity: activity, instance, session, waiter, stream, space, head, blend, eyes, srgb, act, hands, running: false, events: xr::EventDataBuffer::new(), last: None, mirror: Mirror::default() };
+            let q = Quest { _activity: activity, instance, session, waiter, stream, space, head, blend, eyes, mv, srgb, act, hands, running: false, events: xr::EventDataBuffer::new(), last: None, mirror: Mirror::default() };
             q.tune();
             Ok(q)
         }
@@ -516,14 +584,14 @@ mod quest {
                 let mut profile = <xr::sys::FoveationProfileFB as xr::sys::Handle>::NULL;
                 let r = unsafe { (fv.create_foveation_profile)(sess, &info, &mut profile) };
                 if r == xr::sys::Result::SUCCESS {
-                    for e in self.eyes.iter() {
+                    for chain in self.eyes.iter().map(|e| &e.chain).chain(self.mv.iter().map(|m| &m.chain)) {
                         let st = xr::sys::SwapchainStateFoveationFB {
                             ty: xr::sys::SwapchainStateFoveationFB::TYPE,
                             next: std::ptr::null_mut(),
                             flags: xr::sys::SwapchainStateFoveationFlagsFB::EMPTY,
                             profile,
                         };
-                        let u = unsafe { (up.update_swapchain)(e.chain.as_raw(), &st as *const _ as *const xr::sys::SwapchainStateBaseHeaderFB) };
+                        let u = unsafe { (up.update_swapchain)(chain.as_raw(), &st as *const _ as *const xr::sys::SwapchainStateBaseHeaderFB) };
                         said.push(format!("foveation {} {:?}", level, u));
                     }
                     // (the swapchains keep the level; the profile is not needed after)
@@ -689,57 +757,18 @@ mod quest {
                     GL.with(|gl| gl.borrow_mut().render_panel(&mut host, &e.draw.nums, &e.draw.strings, &e.scene.tris, &v));
                 });
             }
+            if self.mv.is_some() {
+                return self.frame_multiview(env, t, &views, mirror_now);
+            }
             let n = with(|e| e.xr_eyes()).min(views.len()).min(self.eyes.len());
-            // each eye's part of its image with square pixels for its field of
-            // view (the painter has one scale for x and y)
-            let rects: Vec<(i32, i32)> = (0..n)
-                .map(|i| {
-                    let (f, e) = (views[i].fov, &self.eyes[i]);
-                    let a = ((f.angle_up.tan() - f.angle_down.tan()) / (f.angle_right.tan() - f.angle_left.tan())).max(1e-3) as f64;
-                    let h = (e.w as f64 * a).round() as i32;
-                    if h <= e.h { (e.w, h.max(1)) } else { (((e.h as f64 / a).round() as i32).max(1), e.h) }
-                })
-                .collect();
+            let rects: Vec<(i32, i32)> = (0..n).map(|i| eye_rect(views[i].fov, self.eyes[i].w, self.eyes[i].h)).collect();
             for i in 0..n {
                 let eye = &mut self.eyes[i];
                 let idx = eye.chain.acquire_image().map_err(err("acquire"))? as usize;
                 eye.chain.wait_image(xr::Duration::INFINITE).map_err(err("wait image"))?;
                 let (fbo, (w, h)) = (eye.fbos[idx], rects[i]);
-                if with(|e| e.xr_eye(i)) {
-                    if self.srgb {
-                        rg_gl::gl::disable(GL_FRAMEBUFFER_SRGB_EXT);
-                    }
-                    // read only while painting: the host's globes read files (Engine.read)
-                    let mut host = JniGlHost { env: &mut *env, strings: None };
-                    with_ref(|e| {
-                        let (uw, uh) = e.xr_eye_size(i);
-                        GL.with(|gl| {
-                            let mut gl = gl.borrow_mut();
-                            gl.meshes.set(&e.scene.mtris, &e.scene.mbatches, &e.scene.menv);
-                            gl.meshes.set_gpu(&e.scene.mgpu);
-                            gl.meshes.set_gdraws(&e.scene.gdraws, &e.scene.genv);
-                            gl.upload_mesh_pictures(&mut host);
-                            let stream = e.xr_eye_view(w).map(|v| rg_gl::EyeStream {
-                                host: &mut host,
-                                nums: &e.xr_draw.nums,
-                                strings: &e.xr_draw.strings,
-                                view: rg_gl::View { scale: v[0], x: v[1], y: v[2], w: v[3], h: v[4], density: 1.0, width: w, height: h },
-                            });
-                            gl.blur.set(&e.scene.btris, &e.scene.blurs);
-                            gl.clouds.set(&e.scene.cloudv);
-                            gl.render_eye(fbo, [0, 0, w, h], (uw as f32, uh as f32), &e.scene.tris, e.xr_panel.as_deref(), &e.xr_over, [0.0, 0.0, 0.0, 1.0], stream)
-                        });
-                    });
-                    // the samples are averaged into the image as the framebuffer is left
-                    rg_gl::gl::bind_framebuffer(fbo);
-                    rg_gl::gl::discard_depth_stencil();
-                    rg_gl::gl::bind_framebuffer(0);
-                    if self.srgb {
-                        rg_gl::gl::enable(GL_FRAMEBUFFER_SRGB_EXT);
-                    }
-                    if i == 0 && mirror_now {
-                        self.mirror.capture(fbo, w, h, self.srgb);
-                    }
+                if eye_pass(env, i, fbo, w, h, self.srgb) && i == 0 && mirror_now {
+                    self.mirror.capture(fbo, w, h, self.srgb);
                 }
                 eye.chain.release_image().map_err(err("release"))?;
             }
@@ -762,11 +791,126 @@ mod quest {
             self.stream.end(t, self.blend, &[&layer]).map_err(err("end frame"))?;
             Ok(1)
         }
+        /// Both eyes into one two-layer image: in one pass when the eyes allow it
+        /// (OVR_multiview2), otherwise each eye into its own layer.
+        fn frame_multiview(&mut self, env: &mut JNIEnv, t: xr::Time, views: &[xr::View], mirror_now: bool) -> Result<i32, String> {
+            let Quest { mv, stream, mirror, srgb, blend, space, .. } = self;
+            let (srgb, blend) = (*srgb, *blend);
+            let Some(mv) = mv.as_mut() else { return Ok(0) };
+            let n = with(|e| e.xr_eyes()).min(views.len()).min(2);
+            if n == 0 {
+                stream.end(t, blend, &[]).map_err(err("end frame"))?;
+                return Ok(1);
+            }
+            let rects: Vec<(i32, i32)> = (0..n).map(|i| eye_rect(views[i].fov, mv.w, mv.h)).collect();
+            let idx = mv.chain.acquire_image().map_err(err("acquire"))? as usize;
+            mv.chain.wait_image(xr::Duration::INFINITE).map_err(err("wait image"))?;
+            let one = n == 2 && rects[0] == rects[1] && GL.with(|gl| gl.borrow_mut().multiview_ok());
+            let pair = if one { with(|e| e.xr_eye_multiview(0).zip(e.xr_eye_multiview(1))) } else { None };
+            if let Some((a, c)) = pair {
+                let (fbo, (w, h)) = (mv.fbos[idx], rects[0]);
+                if srgb {
+                    rg_gl::gl::disable(GL_FRAMEBUFFER_SRGB_EXT);
+                }
+                let mut host = JniGlHost { env: &mut *env, strings: None };
+                GL.with(|gl| {
+                    let mut gl = gl.borrow_mut();
+                    gl.upload_gdraw_pictures(&mut host, &[&a.gdraws, &c.gdraws]);
+                    gl.render_eyes_multiview(fbo, [0, 0, w, h], &[mv_frame(&a), mv_frame(&c)], [0.0, 0.0, 0.0, 1.0]);
+                });
+                finish_eye(fbo, srgb);
+                if mirror_now {
+                    mirror.capture(mv.layers[idx][0], w, h, srgb);
+                }
+            } else {
+                for i in 0..n {
+                    let (fbo, (w, h)) = (mv.layers[idx][i], rects[i]);
+                    if eye_pass(env, i, fbo, w, h, srgb) && i == 0 && mirror_now {
+                        mirror.capture(fbo, w, h, srgb);
+                    }
+                }
+            }
+            mv.chain.release_image().map_err(err("release"))?;
+            let pv: Vec<xr::CompositionLayerProjectionView<xr::OpenGlEs>> = (0..n)
+                .map(|i| {
+                    xr::CompositionLayerProjectionView::new().pose(views[i].pose).fov(views[i].fov).sub_image(
+                        xr::SwapchainSubImage::new()
+                            .swapchain(&mv.chain)
+                            .image_array_index(i as u32)
+                            .image_rect(xr::Rect2Di { offset: xr::Offset2Di { x: 0, y: 0 }, extent: xr::Extent2Di { width: rects[i].0, height: rects[i].1 } }),
+                    )
+                })
+                .collect();
+            let layer = xr::CompositionLayerProjection::new().space(&*space).views(&pv);
+            stream.end(t, blend, &[&layer]).map_err(err("end frame"))?;
+            Ok(1)
+        }
+    }
+
+    /// One eye painted on its own into `fbo` (w × h): false when the eye shows nothing.
+    fn eye_pass(env: &mut JNIEnv, i: usize, fbo: u32, w: i32, h: i32, srgb: bool) -> bool {
+        if !with(|e| e.xr_eye(i)) {
+            return false;
+        }
+        if srgb {
+            rg_gl::gl::disable(GL_FRAMEBUFFER_SRGB_EXT);
+        }
+        // read only while painting: the host's globes read files (Engine.read)
+        let mut host = JniGlHost { env: &mut *env, strings: None };
+        with_ref(|e| {
+            let (uw, uh) = e.xr_eye_size(i);
+            GL.with(|gl| {
+                let mut gl = gl.borrow_mut();
+                gl.meshes.set(&e.scene.mtris, &e.scene.mbatches, &e.scene.menv);
+                gl.meshes.set_gpu(&e.scene.mgpu);
+                gl.meshes.set_gdraws(&e.scene.gdraws, &e.scene.genv);
+                gl.upload_mesh_pictures(&mut host);
+                let stream = e.xr_eye_view(w).map(|v| rg_gl::EyeStream {
+                    host: &mut host,
+                    nums: &e.xr_draw.nums,
+                    strings: &e.xr_draw.strings,
+                    view: rg_gl::View { scale: v[0], x: v[1], y: v[2], w: v[3], h: v[4], density: 1.0, width: w, height: h },
+                });
+                gl.blur.set(&e.scene.btris, &e.scene.blurs);
+                gl.clouds.set(&e.scene.cloudv);
+                gl.render_eye(fbo, [0, 0, w, h], (uw as f32, uh as f32), &e.scene.tris, e.xr_panel.as_deref(), &e.xr_over, [0.0, 0.0, 0.0, 1.0], stream)
+            });
+        });
+        finish_eye(fbo, srgb);
+        true
+    }
+
+    /// The samples are averaged into the image as the framebuffer is left.
+    fn finish_eye(fbo: u32, srgb: bool) {
+        rg_gl::gl::bind_framebuffer(fbo);
+        rg_gl::gl::discard_depth_stencil();
+        rg_gl::gl::bind_framebuffer(0);
+        if srgb {
+            rg_gl::gl::enable(GL_FRAMEBUFFER_SRGB_EXT);
+        }
+    }
+
+    /// Each eye's part of a w × h image with square pixels for its field of
+    /// view (the painter has one scale for x and y).
+    fn eye_rect(f: xr::Fovf, w: i32, h: i32) -> (i32, i32) {
+        let a = ((f.angle_up.tan() - f.angle_down.tan()) / (f.angle_right.tan() - f.angle_left.tan())).max(1e-3) as f64;
+        let eh = (w as f64 * a).round() as i32;
+        if eh <= h { (w, eh.max(1)) } else { (((h as f64 / a).round() as i32).max(1), h) }
+    }
+
+    fn mv_frame(q: &rg_engine::XrEyeFrame) -> rg_gl::MvEyeFrame<'_> {
+        rg_gl::MvEyeFrame { units: q.units, tris: &q.tris, panel: q.panel.as_deref(), over: &q.over, gdraws: &q.gdraws, genv: &q.genv, env: &q.menv, cam: q.cam }
     }
 
     impl Drop for Quest {
         fn drop(&mut self) {
             self.mirror.free();
+            if let Some(m) = &self.mv {
+                for f in m.fbos.iter().chain(m.layers.iter().flatten()) {
+                    rg_gl::gl::delete_framebuffer(*f);
+                }
+                rg_gl::gl::delete_texture(m.depth);
+            }
             for e in &self.eyes {
                 for f in &e.fbos {
                     rg_gl::gl::delete_framebuffer(*f);

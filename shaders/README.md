@@ -38,6 +38,14 @@ What differs between hosts is passed as a define, not written twice:
   lights and projects them as scene3d.rs does on the CPU, then `mesh.fs` (a hook, the same
   `Mesh` values) or `plain.fs` (rg_shader `gpu.rs`). `mesh_gpu.vs` is the older, narrower
   way (a hooked smooth mesh under plain light), used when that is off (`?gpumesh=0`); a kept mesh's picture and places go with it
+- `lib/view.glsl`, `lib/fogat.glsl`: the view of a GPU draw (one eye, or both by `gl_ViewID_OVR`
+  under `RG_MV`), `rg_clip` and `fog_at`; used by `mesh/gmesh.vs` and `particles/particles.vs`
+- `lib/shadow.glsl`, `lib/shadowfs.glsl`, `mesh/shadow.vs`, `mesh/shadow.fs`: the sun's shadow map
+  (`rg.three("scene", { shadows })`): the GPU meshes' depth seen from the sun once a frame,
+  then `gmesh.vs` and `plain.fs` / `mesh.fs` compiled with `RG_SHADOW` take the shadowing sun's
+  light off `col` and `dk` where the map is nearer the sun (one 2 × 2 compared tap a pixel)
+- `particles/`: GPU particles (`rg.three add { shape: "particles" }`, rg_engine particles.rs):
+  each particle's place, size and colour from its random numbers and the time, a soft quad each
 - `globe/globe.fs`: textured globes (draw kind 8), ray cast per pixel, with the `surface()` hook
   (`globe/surface.glsl` the engine's own); painter.js `Spheres` and
   GlSphere.java (its mesh vertex shader is made from this file's declarations: keep
@@ -165,7 +173,11 @@ uses `m.base * m.tex.rgb`. A mesh with a game's hook and a `texture` but no
 places of its own (a baked rock) has the picture bound all the same, as the
 sampler `rg_tex` (repeating, with mipmaps): the hook reads it by places it
 works out itself, a rock from three sides (`texture(rg_tex, q.yz)` ...); `m.tex`
-is then not to be used. Under water `amb` and `sun`
+is then not to be used. With a normal map (`rg.three add { normalMap,
+normalScale }`, GPU meshes) `n` is the map's tilted normal, and `col` and
+`dk` have the sun and lamps on it (the strongest way the light comes from,
+per pixel; the glint and the mirrored surroundings stay the corners'). With
+`shadows` the sun's shadow is already off `col` and `dk` (not off `sun`). Under water `amb` and `sun`
 have already lost colour on their way down. The hook returns the colour seen
 (alpha is not used: meshes are solid), so it does the fog itself:
 `water_seen(c, m.p)` under water. Faces cut by the near plane, see-through

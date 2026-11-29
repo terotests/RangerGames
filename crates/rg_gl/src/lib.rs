@@ -187,6 +187,31 @@ struct Run {
     used: u64,
 }
 
+/// One eye for [`Renderer::render_eyes_multiview`]: what `render_eye` takes
+/// (its triangles in its `units`, panel corners, the controllers' rays) and
+/// its GPU meshes (scene3d.rs `gdraws`, `genv`, `menv`, placed from `cam`).
+pub struct MvEyeFrame<'a> {
+    pub units: (f32, f32),
+    pub tris: &'a [f32],
+    pub panel: Option<&'a [[f32; 6]]>,
+    pub over: &'a [f32],
+    pub gdraws: &'a [rg_shader::gpu::GDraw],
+    pub genv: &'a [f32],
+    pub env: &'a [f32],
+    pub cam: [f64; 3],
+}
+
+/// The pictures of these GPU meshes' hooks (each once).
+fn gdraw_pictures(draws: &[&[rg_shader::gpu::GDraw]]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for pic in draws.iter().flat_map(|l| l.iter()).filter(|d| d.hook).flat_map(|d| [&d.texture, &d.normal_map]) {
+        if !pic.is_empty() && !out.contains(pic) {
+            out.push(pic.clone());
+        }
+    }
+    out
+}
+
 pub struct Renderer {
     ok: bool,
     tried: bool,
@@ -236,6 +261,12 @@ pub struct Renderer {
     panel_prog: u32,
     panel_vao: u32,
     panel_vbo: u32,
+    /// VR, both eyes in one pass: the triangles' and the panel's programs
+    /// (0: not made yet, u32::MAX: they do not compile here) and their
+    /// uniforms (xfs[0], xfs[1], split; split)
+    mv_tris: u32,
+    mv_panel: u32,
+    mv_u: [i32; 4],
     /// meshes through a game's mesh() hook: the host sets them (rg_engine
     /// scene3d.rs `mtris`, `mbatches`, `menv`) before `render` or `render_eye`;
     /// drawn with the scene's triangles, before them
@@ -323,6 +354,9 @@ impl Renderer {
             ibo: 0,
             tris_vao: 0,
             tris_vbo: 0,
+            mv_tris: 0,
+            mv_panel: 0,
+            mv_u: [-1; 4],
             white: 0,
             atlas: 0,
             shelves: atlas::Shelves::new(ATLAS, ATLAS),
@@ -530,9 +564,22 @@ impl Renderer {
 
     /// The textures of the hooked meshes' pictures (`Meshes::pictures`): asked
     /// of the host when there is one, else those already uploaded.
-    fn mesh_pictures(&mut self, mut host: Option<&mut dyn Host>) -> std::collections::HashMap<String, u32> {
+    fn mesh_pictures(&mut self, host: Option<&mut dyn Host>) -> std::collections::HashMap<String, u32> {
+        let names = self.meshes.pictures();
+        self.pictures_of(names, host)
+    }
+
+    /// VR, both eyes in one pass: asks the host for the pictures of these GPU
+    /// meshes (both eyes' `gdraws`) before `render_eyes_multiview`.
+    pub fn upload_gdraw_pictures(&mut self, host: &mut dyn Host, draws: &[&[rg_shader::gpu::GDraw]]) {
+        if self.init() {
+            self.pictures_of(gdraw_pictures(draws), Some(host));
+        }
+    }
+
+    fn pictures_of(&mut self, names: Vec<String>, mut host: Option<&mut dyn Host>) -> std::collections::HashMap<String, u32> {
         let mut out = std::collections::HashMap::new();
-        for src in self.meshes.pictures() {
+        for src in names {
             let t = match host.as_deref_mut() {
                 Some(h) => self.picture(h, &src).map(|p| p.0),
                 None => self.pics.get_mut(&src).filter(|p| p.state == 0).map(|p| {
@@ -1064,6 +1111,7 @@ impl Renderer {
         // the out-of-focus objects' pictures, before the frame's framebuffer is taken
         if has_tris {
             let mut err = String::new();
+            self.calls += self.meshes.shadow_pass();
             self.calls += self.blur.prepare(self.tris_prog, self.tris_xf, xf, v.width, v.height, &mut err);
             self.calls += self.clouds.prepare(xf, v.width, v.height, &mut err);
             if !err.is_empty() {
@@ -1208,9 +1256,11 @@ impl Renderer {
                     }
                     // the out-of-focus levels and the clouds go over the scene's solid
                     // triangles, before its see-through ones (`at`: where those start)
+                    // (and the GPU particles: `Meshes::late_at`)
                     let end = *first + *count;
-                    let at = if self.blur.pending() { self.blur.at() as i32 } else if self.clouds.pending() { self.clouds.at() as i32 } else { end }.clamp(*first, end);
-                    for (from, to) in [(*first, at), (at, end)] {
+                    let late = self.meshes.late_at();
+                    let at = if self.blur.pending() { self.blur.at() as i32 } else if self.clouds.pending() { self.clouds.at() as i32 } else if let Some(l) = late { *first + l as i32 } else { end }.clamp(*first, end);
+                    for (k, (from, to)) in [(*first, at), (at, end)].into_iter().enumerate() {
                         // the see-through ones are tested against the depth but leave it:
                         // a puff's flat disc that wrote its depth cut the see-through
                         // faces drawn after it along its edge (Chicxulub's veil in VR)
@@ -1225,6 +1275,10 @@ impl Renderer {
                                 gl::depth_mask(true);
                                 self.calls += 1;
                             }
+                        }
+                        if k == 0 && late.is_some() {
+                            self.calls += self.meshes.draw_late(xf);
+                            gl::depth_mask(true);
                         }
                         if self.blur.pending() {
                             self.calls += self.blur.lay();
@@ -1380,26 +1434,12 @@ impl Renderer {
             }
             None => false,
         };
-        if self.panel_prog == 0 {
-            let mut err = String::new();
-            self.panel_prog = program(shaders::PANEL_VS, shaders::PANEL_FS, &mut err);
-            if self.panel_prog == 0 {
-                self.error = err;
-            }
-            self.panel_vao = gl::create_vertex_array();
-            gl::bind_vertex_array(self.panel_vao);
-            self.panel_vbo = gl::create_buffer();
-            gl::bind_buffer(gl::ARRAY_BUFFER, self.panel_vbo);
-            gl::enable_attrib(0);
-            gl::attrib_pointer(0, 4, gl::FLOAT, false, 24, 0);
-            gl::enable_attrib(1);
-            gl::attrib_pointer(1, 2, gl::FLOAT, false, 24, 16);
-            gl::bind_vertex_array(0);
-        }
+        self.panel_setup();
         self.calls = 0;
         let xf = [2.0 / units.0.max(1e-3), -2.0 / units.1.max(1e-3), -1.0, 1.0];
         if !painted {
             let mut err = String::new();
+            self.calls += self.meshes.shadow_pass();
             self.calls += self.blur.prepare(self.tris_prog, self.tris_xf, xf, rect[2], rect[3], &mut err);
             self.calls += self.clouds.prepare(xf, rect[2], rect[3], &mut err);
             if !err.is_empty() {
@@ -1422,7 +1462,7 @@ impl Renderer {
         gl::enable(gl::BLEND);
         gl::blend_func(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
         let tris_pass = |r: &mut Renderer, t: &[f32], depth: bool| {
-            if t.len() < 18 && !(depth && (r.blur.pending() || r.clouds.pending())) {
+            if t.len() < 18 && !(depth && (r.blur.pending() || r.clouds.pending() || r.meshes.late_at().is_some())) {
                 return;
             }
             if depth {
@@ -1440,14 +1480,20 @@ impl Renderer {
             let tb = unsafe { std::slice::from_raw_parts(t.as_ptr() as *const u8, t.len() * 4) };
             gl::buffer_data(gl::ARRAY_BUFFER, tb, gl::STREAM_DRAW);
             // (the scene's: the out-of-focus levels over its solid triangles)
+            // (and the GPU particles: `Meshes::late_at`)
             let end = (t.len() / 6) as i32;
-            let at = if !depth { end } else if r.blur.pending() { r.blur.at() as i32 } else if r.clouds.pending() { r.clouds.at() as i32 } else { end }.clamp(0, end);
-            for (from, to) in [(0, at), (at, end)] {
+            let late = if depth { r.meshes.late_at() } else { None };
+            let at = if !depth { end } else if r.blur.pending() { r.blur.at() as i32 } else if r.clouds.pending() { r.clouds.at() as i32 } else if let Some(l) = late { l as i32 } else { end }.clamp(0, end);
+            for (k, (from, to)) in [(0, at), (at, end)].into_iter().enumerate() {
                 if to > from {
                     gl::use_program(r.tris_prog);
                     gl::bind_vertex_array(r.tris_vao);
                     gl::draw_arrays(gl::TRIANGLES, from, to - from);
                     r.calls += 1;
+                }
+                if k == 0 && late.is_some() {
+                    r.calls += r.meshes.draw_late(xf);
+                    gl::depth_mask(true);
                 }
                 if depth && r.blur.pending() {
                     r.calls += r.blur.lay();
@@ -1485,6 +1531,157 @@ impl Renderer {
             }
         }
         tris_pass(self, over, false);
+        gl::disable(gl::DEPTH_TEST);
+        gl::disable(gl::SCISSOR_TEST);
+        gl::depth_mask(true);
+        gl::bind_vertex_array(0);
+    }
+
+    /// The panel's program and buffers (made once).
+    fn panel_setup(&mut self) {
+        if self.panel_prog == 0 {
+            let mut err = String::new();
+            self.panel_prog = program(shaders::PANEL_VS, shaders::PANEL_FS, &mut err);
+            if self.panel_prog == 0 {
+                self.error = err;
+            }
+            self.panel_vao = gl::create_vertex_array();
+            gl::bind_vertex_array(self.panel_vao);
+            self.panel_vbo = gl::create_buffer();
+            gl::bind_buffer(gl::ARRAY_BUFFER, self.panel_vbo);
+            gl::enable_attrib(0);
+            gl::attrib_pointer(0, 4, gl::FLOAT, false, 24, 0);
+            gl::enable_attrib(1);
+            gl::attrib_pointer(1, 2, gl::FLOAT, false, 24, 16);
+            gl::bind_vertex_array(0);
+        }
+    }
+
+    /// Whether this GL has OVR_multiview2 (the programs of
+    /// `render_eyes_multiview` compile): made on the first call.
+    pub fn multiview_ok(&mut self) -> bool {
+        if !self.init() {
+            return false;
+        }
+        if self.mv_tris == 0 {
+            let mut err = String::new();
+            let t = program(shaders::TRIS_MV_VS, shaders::TRIS_FS, &mut err);
+            let p = if t != 0 { program(shaders::PANEL_MV_VS, shaders::PANEL_FS, &mut err) } else { 0 };
+            if t == 0 || p == 0 {
+                self.mv_tris = u32::MAX;
+                self.mv_panel = u32::MAX;
+            } else {
+                self.mv_tris = t;
+                self.mv_panel = p;
+                self.mv_u = [gl::uniform_location(t, "xfs[0]"), gl::uniform_location(t, "xfs[1]"), gl::uniform_location(t, "split"), gl::uniform_location(p, "split")];
+            }
+        }
+        self.mv_tris != u32::MAX
+    }
+
+    /// VR: paints both eyes in one pass into `fbo`, a framebuffer of two
+    /// views (OVR_multiview2: a texture array's two layers), at `rect`:
+    /// each eye's GPU meshes, `tris`, panel and `over` as `render_eye` has
+    /// them. Not for an eye with a draw stream, out-of-focus objects, clouds
+    /// or CPU-lit hooked meshes (`render_eye` into each layer for those).
+    pub fn render_eyes_multiview(&mut self, fbo: u32, rect: [i32; 4], eyes: &[MvEyeFrame; 2], background: [f32; 4]) {
+        if !self.multiview_ok() {
+            return;
+        }
+        self.panel_setup();
+        self.calls = 0;
+        let xf = [0, 1].map(|i| &eyes[i]).map(|e| [2.0 / e.units.0.max(1e-3), -2.0 / e.units.1.max(1e-3), -1.0, 1.0]);
+        self.calls += self.meshes.shadow_pass_of(eyes[0].gdraws, eyes[0].genv);
+        gl::bind_framebuffer(fbo);
+        gl::viewport(rect[0], rect[1], rect[2], rect[3]);
+        gl::enable(gl::SCISSOR_TEST);
+        gl::scissor(rect[0], rect[1], rect[2], rect[3]);
+        gl::color_mask(true);
+        gl::depth_mask(true);
+        gl::clear_color(background[0], background[1], background[2], background[3]);
+        gl::clear_depth(1.0);
+        gl::clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+        gl::disable(gl::STENCIL_TEST);
+        gl::disable(gl::CULL_FACE);
+        gl::enable(gl::BLEND);
+        gl::blend_func(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
+        gl::enable(gl::DEPTH_TEST);
+        gl::depth_func(gl::LEQUAL);
+        let draws: Vec<&[rg_shader::gpu::GDraw]> = eyes.iter().map(|e| e.gdraws).collect();
+        let pics = self.pictures_of(gdraw_pictures(&draws), None);
+        let mv = [0, 1].map(|i| meshes::MvEye { gdraws: eyes[i].gdraws, genv: eyes[i].genv, env: eyes[i].env, cam: eyes[i].cam, xf: xf[i] });
+        self.calls += self.meshes.draw_multiview(&mv, &pics, false);
+        // the triangles: both eyes' in one buffer, each into its own view (by
+        // the corner's index); `ranges` of corners drawn, None: all
+        let upload = |r: &mut Renderer, t0: &[f32], t1: &[f32], depth: bool| -> i32 {
+            if depth {
+                gl::enable(gl::DEPTH_TEST);
+                gl::depth_mask(true);
+            } else {
+                gl::disable(gl::DEPTH_TEST);
+                gl::depth_mask(false);
+            }
+            let mut t = Vec::with_capacity(t0.len() + t1.len());
+            t.extend_from_slice(&t0[..t0.len() / 6 * 6]);
+            t.extend_from_slice(t1);
+            gl::bind_vertex_array(r.tris_vao);
+            gl::bind_buffer(gl::ARRAY_BUFFER, r.tris_vbo);
+            let tb = unsafe { std::slice::from_raw_parts(t.as_ptr() as *const u8, t.len() * 4) };
+            gl::buffer_data(gl::ARRAY_BUFFER, tb, gl::STREAM_DRAW);
+            (t.len() / 6) as i32
+        };
+        let draw = |r: &mut Renderer, split: usize, ranges: &[(i32, i32)]| {
+            gl::use_program(r.mv_tris);
+            gl::uniform4f(r.mv_u[0], xf[0][0], xf[0][1], xf[0][2], xf[0][3]);
+            gl::uniform4f(r.mv_u[1], xf[1][0], xf[1][1], xf[1][2], xf[1][3]);
+            gl::uniform1i(r.mv_u[2], split as i32);
+            gl::bind_vertex_array(r.tris_vao);
+            for &(from, to) in ranges.iter().filter(|(a, b)| b > a) {
+                gl::draw_arrays(gl::TRIANGLES, from, to - from);
+                r.calls += 1;
+            }
+        };
+        let pass = |r: &mut Renderer, t0: &[f32], t1: &[f32], depth: bool| {
+            if t0.len() + t1.len() < 18 {
+                return;
+            }
+            let n = upload(r, t0, t1, depth);
+            draw(r, t0.len() / 6, &[(0, n)]);
+        };
+        // the GPU particles after each eye's solid triangles, before its see-through ones
+        let late = [0, 1].map(|i| meshes::late_at(eyes[i].gdraws, eyes[i].genv));
+        if late.iter().any(|l| l.is_some()) {
+            let (n0, n1) = ((eyes[0].tris.len() / 6) as i32, (eyes[1].tris.len() / 6) as i32);
+            let a0 = late[0].map_or(n0, |a| (a as i32).min(n0));
+            let a1 = late[1].map_or(n1, |a| (a as i32).min(n1));
+            upload(self, eyes[0].tris, eyes[1].tris, true);
+            draw(self, n0 as usize, &[(0, a0), (n0, n0 + a1)]);
+            self.calls += self.meshes.draw_multiview(&mv, &pics, true);
+            gl::depth_mask(true);
+            draw(self, n0 as usize, &[(a0, n0), (n0 + a1, n0 + n1)]);
+        } else {
+            pass(self, eyes[0].tris, eyes[1].tris, true);
+        }
+        if let Some((tex, _, _, _, _)) = self.panel {
+            let c0 = eyes[0].panel.unwrap_or(&[]);
+            let c1 = eyes[1].panel.unwrap_or(&[]);
+            if !c0.is_empty() || !c1.is_empty() {
+                gl::disable(gl::DEPTH_TEST);
+                gl::depth_mask(false);
+                let q: Vec<f32> = c0.iter().chain(c1.iter()).flat_map(|v| v.iter().copied()).collect();
+                gl::use_program(self.mv_panel);
+                gl::uniform1i(self.mv_u[3], c0.len() as i32);
+                gl::active_texture(gl::TEXTURE0);
+                gl::bind_texture(gl::TEXTURE_2D, tex);
+                gl::bind_vertex_array(self.panel_vao);
+                gl::bind_buffer(gl::ARRAY_BUFFER, self.panel_vbo);
+                let qb = unsafe { std::slice::from_raw_parts(q.as_ptr() as *const u8, q.len() * 4) };
+                gl::buffer_data(gl::ARRAY_BUFFER, qb, gl::STREAM_DRAW);
+                gl::draw_arrays(gl::TRIANGLES, 0, (c0.len() + c1.len()) as i32);
+                self.calls += 1;
+            }
+        }
+        pass(self, eyes[0].over, eyes[1].over, false);
         gl::disable(gl::DEPTH_TEST);
         gl::disable(gl::SCISSOR_TEST);
         gl::depth_mask(true);

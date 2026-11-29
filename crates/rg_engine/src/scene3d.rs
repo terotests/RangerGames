@@ -8,6 +8,12 @@
 //! ```text
 //! rg.three("scene",  { background: "#87ceeb" | ["#top", "#bottom"], fog: [near, far], fogColor,
 //!                      ground: { y, color } })            // an endless floor at height y
+//!                      shadows: true | { size, res, depth, bias } | false
+//!                                     // the strongest sun casts shadows of the meshes drawn on the
+//!                                     // GPU onto them (`gdraws`; a GL host): a square `size` units
+//!                                     // across round the camera (30), its picture res pixels
+//!                                     // square (1024), depth units deep (80), bias in shadow map
+//!                                     // depth (0.002); elsewhere none
 //!                      water: { surface, color, absorb: [r, g, b], scatter, caustics, causticScale, time }
 //!                                     // under water (see `Water`): light and distance take each
 //!                                     // colour away at its own rate (red first), sunlight
@@ -58,6 +64,19 @@
 //!                                               // draws GPU splats (else the squares), material:
 //!                                               // { shader, u } a game's sprite() (rg.shader kind
 //!                                               // "sprite", shaders/README.md)
+//!                             | "particles"    // GPU particles (particles.rs), nothing simulated a
+//!                                               // frame: count, mode: "field" (default: fill box:
+//!                                               // [x, y, z] round x, y, z and stay put in the world,
+//!                                               // drifting by v: [x, y, z]; edge: the share that
+//!                                               // fades at the sides) or "stream" (from x, y, z in
+//!                                               // dir + spread at speed: [min, max], v added, g a
+//!                                               // pull, life: [min, max] s, born again), size:
+//!                                               // [start, end] (a field: smallest, biggest), color,
+//!                                               // colorEnd, alpha: [start, end], sway (units) and
+//!                                               // swayHz, near (none nearer the eye), bright,
+//!                                               // blend: "add" (light) or see-through, seed; time
+//!                                               // runs with the frames unless set { time }; where
+//!                                               // meshes are not drawn on the GPU: puffs in color
 //!                             | "splats"       // a baked particle run (src: a .rgps, splats.rs): axes,
 //!                                               // scale, palette (cold to hot), time; res (0.5: the
 //!                                               // density picture's pixels a screen pixel, less is
@@ -90,6 +109,12 @@
 //!                                                        // others colour each face by it (PNG, baseline
 //!                                                        // JPEG; picture.rs); "" takes it off (also "set")
 //!                      textureRepeat: [u, v],            // the places times these (1, 1): tiles the picture
+//!                      normalMap: "img/rust_n.png",      // the surface's small bumps by the same places
+//!                                                        // (OpenGL convention: green up); the sun and
+//!                                                        // lamps light them per pixel on the GPU path
+//!                                                        // (`gdraws`), elsewhere the mesh is drawn
+//!                                                        // smooth; "" takes it off (also "set")
+//!                      normalScale: 1,                   // how much the map tilts the normal (0..)
 //!                      group })                          // objects of one group (a house) are sorted
 //!                                                        // as one thing by the group's middle, and by
 //!                                                        // layer only among themselves
@@ -142,6 +167,11 @@ use rg_shader::gpu::{GDraw, GMesh, GENV, GHEAD, GLIGHTS, GSTRIDE};
 use std::rc::Rc;
 
 type V3 = [f64; 3];
+
+/// Meshes up to this many numbers (about 1 000 triangles) are looked for
+/// among the others (`shared_gmesh`): a big one is seldom repeated, and an
+/// animated sea, made anew each frame, would pay for hashing it each time.
+const SHARE_MAX: usize = 48 * 1024;
 
 /// The depth range `dn`…`df` in powers of two (dn rounded down, df up),
 /// keeping the last frame's `prev` while it still holds the range and is
@@ -381,16 +411,25 @@ fn mesh_file(b: &[u8]) -> Vec<Mesh> {
     out
 }
 
-/// A glTF model's meshes at rest, grouped by picture (`Scene::set_gltf`):
+/// A glTF part's pictures: its base colour's and normal map's paths ("" none)
+/// and the normal map's scale.
+#[derive(Default, Clone)]
+struct GltfPics {
+    texture: String,
+    normal: String,
+    normal_k: f64,
+}
+
+/// A glTF model's meshes at rest, grouped by pictures (`Scene::set_gltf`):
 /// a colour a face (the mean of its corners', linear to the engine's sRGB),
-/// the corners' places on the picture, and the picture's path.
-fn gltf_parts(asset: &crate::gltf::Asset, pics: &[String]) -> Vec<(Mesh, String)> {
+/// the corners' places on the pictures, and the pictures' paths.
+fn gltf_parts(asset: &crate::gltf::Asset, pics: &[String]) -> Vec<(Mesh, GltfPics)> {
     let world = crate::gltf::world_matrices(asset, &crate::gltf::pose(asset, &[]));
     let srgb = |c: f32| -> f64 {
         let c = c.clamp(0.0, 1.0) as f64;
         if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
     };
-    let mut groups: Vec<(Option<usize>, Mesh)> = Vec::new();
+    let mut groups: Vec<((Option<usize>, Option<(usize, u32)>), Mesh)> = Vec::new();
     for (ni, node) in asset.nodes.iter().enumerate() {
         let Some(mi) = node.mesh else { continue };
         let Some(prims) = asset.meshes.get(mi) else { continue };
@@ -398,7 +437,8 @@ fn gltf_parts(asset: &crate::gltf::Asset, pics: &[String]) -> Vec<(Mesh, String)
             if !p.brush.is_null() || p.pos.is_empty() {
                 continue;
             }
-            let key = p.image.filter(|_| p.uv.len() == p.pos.len());
+            let has_uv = p.uv.len() == p.pos.len();
+            let key = (p.image.filter(|_| has_uv), p.normal.filter(|_| has_uv).map(|(i, k)| (i, k.to_bits())));
             let gi = match groups.iter().position(|g| g.0 == key) {
                 Some(i) => i,
                 None => {
@@ -411,7 +451,7 @@ fn gltf_parts(asset: &crate::gltf::Asset, pics: &[String]) -> Vec<(Mesh, String)
             for (k, v) in p.pos.iter().enumerate() {
                 let q = crate::gltf::transform_point(&world[ni], *v);
                 m.verts.push([q[0] as f64, q[1] as f64, q[2] as f64]);
-                if key.is_some() {
+                if key.0.is_some() || key.1.is_some() {
                     m.uvs.push(p.uv[k]);
                 }
             }
@@ -423,7 +463,11 @@ fn gltf_parts(asset: &crate::gltf::Asset, pics: &[String]) -> Vec<(Mesh, String)
             }
         }
     }
-    groups.into_iter().map(|(k, m)| (m, k.and_then(|i| pics.get(i).cloned()).unwrap_or_default())).collect()
+    let pic = |i: Option<usize>| i.and_then(|i| pics.get(i).cloned()).unwrap_or_default();
+    groups
+        .into_iter()
+        .map(|((t, n), m)| (m, GltfPics { texture: pic(t), normal: pic(n.map(|n| n.0)), normal_k: n.map(|n| f32::from_bits(n.1) as f64).unwrap_or(1.0) }))
+        .collect()
 }
 
 /// How much of the sun (unit `l`, towards it) reaches a corner with baked
@@ -697,7 +741,7 @@ fn obj_mesh(a: &Json, shape: &str, size: &[f64], detail: Option<usize>) -> Mesh 
         heightfield(size, &hs)
     } else if shape == "mesh" {
         tri_mesh(a)
-    } else if shape == "puffs" || shape == "dust" || shape == "burst" || shape == "splats" {
+    } else if shape == "puffs" || shape == "dust" || shape == "burst" || shape == "splats" || shape == "particles" {
         Mesh::plain(Vec::new(), Vec::new())
     } else {
         mesh(shape, size, detail.unwrap_or(a.get("detail").as_num(12.0) as usize))
@@ -779,6 +823,8 @@ fn lod_forms(o: &mut Obj, a: &Json, shape: &str, size: &[f64], parts: &mut [Opti
 
 struct Obj {
     id: String,
+    /// for the host: the same object in both eyes' `gdraws` (multiview)
+    uid: u64,
     mesh: Mesh,
     /// shape "label": a name at `pos`, always facing the viewer and the same
     /// size on the screen (a planet's or a landmark's name; in VR each eye
@@ -824,6 +870,8 @@ struct Obj {
     dust: bool,
     /// a "burst" object: its particles (burst.rs), placed from `pos`
     burst: Option<Box<crate::burst::Burst>>,
+    /// a "particles" object: drawn on the GPU from the time (particles.rs)
+    parts: Option<Box<crate::particles::Particles>>,
     /// a "splats" object: its baked run and how it lies in the world
     splats: Option<Box<SplatRun>>,
     /// material.shader: a game's mesh() hook (rg.shader kind "mesh"), "" for the engine's look
@@ -835,6 +883,10 @@ struct Obj {
     texture: String,
     /// `textureRepeat: [u, v]` (1, 1): the corners' places on the picture times these
     uv_scale: [f64; 2],
+    /// `normalMap`: the surface's bumps by the same places, a path in the
+    /// files ("" none), and `normalScale` (1)
+    normal_map: String,
+    normal_k: f64,
     /// the picture `mesh.tint` was baked from ("" none)
     baked: String,
     /// Level of detail (lod.rs): the object's other forms, a coarser one each
@@ -967,7 +1019,7 @@ struct WorldCache {
 }
 
 static MESH_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-fn next_gen() -> u64 {
+pub(crate) fn next_gen() -> u64 {
     MESH_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -1013,12 +1065,20 @@ impl Obj {
 }
 
 /// An object's `material: { shader, u }` into its shader name and uniforms.
-/// `texture` (a path in the game's folder, or absolute; "" none) and
-/// `textureRepeat: [u, v]` of an "add" or "set".
-fn read_texture(a: &Json, dir: &str, texture: &mut String, scale: &mut [f64; 2]) {
+/// `texture`, `normalMap` (paths in the game's folder, or absolute; "" none),
+/// `normalScale` and `textureRepeat: [u, v]` of an "add" or "set".
+fn read_texture(a: &Json, dir: &str, o: &mut Obj) {
+    let path = |t: String| if t.is_empty() || t.starts_with('/') { t } else { rg_core::vfs::join(dir, &t) };
     if let Json::Str(t) = a.get("texture") {
-        *texture = if t.is_empty() || t.starts_with('/') { t.clone() } else { rg_core::vfs::join(dir, &t) };
+        o.texture = path(t);
     }
+    if let Json::Str(t) = a.get("normalMap") {
+        o.normal_map = path(t);
+    }
+    if !a.get("normalScale").is_null() {
+        o.normal_k = a.get("normalScale").as_num(1.0).clamp(0.0, 8.0);
+    }
+    let scale = &mut o.uv_scale;
     let r: Vec<f64> = a.get("textureRepeat").items().iter().map(|v| v.as_num(1.0)).collect();
     if !r.is_empty() {
         *scale = [r[0], r.get(1).copied().unwrap_or(r[0])];
@@ -1474,6 +1534,12 @@ pub struct Scene {
     sky: Option<(V3, V3)>,
     fog: Option<(f64, f64)>,
     fog_color: V3,
+    /// `shadows`: size, res, depth, bias (None: none)
+    shadow: Option<[f64; 4]>,
+    /// the shadow map's frame: its number and middle (the world), the same for both eyes
+    shadow_at: (u64, V3),
+    /// which VR eye `render_eye` draws (the first sets the frame's shadow map)
+    pub eye_no: usize,
     ground: Option<(f64, V3)>,
     cam: V3,
     look: V3,
@@ -1506,7 +1572,7 @@ pub struct Scene {
     /// the bytes of the mesh file (`src`) the next add reads (lib.rs reads them)
     pub mesh_bytes: Option<Vec<u8>>,
     /// a glTF model's parts the next add reads (`set_gltf`), each with its picture
-    mesh_gltf: Option<Vec<(Mesh, String)>>,
+    mesh_gltf: Option<Vec<(Mesh, GltfPics)>>,
     /// textured meshes' pictures read on the CPU (`pictures_wanted`), None: unreadable
     pics: std::collections::HashMap<String, Option<std::rc::Rc<crate::picture::Pic>>>,
     /// the bytes of the "splats" file the next add reads (lib.rs reads them)
@@ -1572,6 +1638,11 @@ pub struct Scene {
     /// the CPU does the other faces (shaders/mesh/gmesh.vs), with the same
     /// depth, so they and `tris` hide each other right. Drawn before `tris`.
     pub gdraws: Vec<GDraw>,
+    /// the eye `gdraws` are placed from (their matrices' places are relative to it)
+    pub gcam: [f64; 3],
+    /// GPU meshes by their corners' hash: objects of one shape (a school's
+    /// fish) share one, so that the host draws them as one instanced draw
+    gshare: std::cell::RefCell<std::collections::HashMap<u64, std::rc::Weak<GMesh>>>,
     /// what the draws share (gpu.rs `GENV` floats): the view's right, up and
     /// forward, focal, its centre x and y, depth's near and far ends, the fog
     /// (on, near, far, colour), the lights' count and the lights (`GLIGHT` each)
@@ -1760,6 +1831,9 @@ impl Scene {
             lights: Vec::new(),
             sky: None,
             fog: None,
+            shadow: None,
+            shadow_at: (0, [0.0; 3]),
+            eye_no: 0,
             fog_color: [1.0, 1.0, 1.0],
             ground: None,
             cam: [0.0, 4.0, 8.0],
@@ -1784,6 +1858,8 @@ impl Scene {
             menv: Vec::new(),
             gpu_ok: false,
             gdraws: Vec::new(),
+            gcam: [0.0; 3],
+            gshare: Default::default(),
             genv: Vec::new(),
             ptris: Vec::new(),
             plights: Vec::new(),
@@ -1843,6 +1919,19 @@ impl Scene {
                     }
                 } else if let Json::Num(n) = fog {
                     self.fog = if n > 0.0 { Some((n * 0.3, n)) } else { None };
+                }
+                match a.get("shadows") {
+                    Json::Bool(true) => self.shadow = Some([30.0, 1024.0, 80.0, 0.002]),
+                    Json::Bool(false) => self.shadow = None,
+                    sh @ Json::Obj(_) => {
+                        self.shadow = Some([
+                            sh.get("size").as_num(30.0).max(0.1),
+                            sh.get("res").as_num(1024.0).clamp(64.0, 4096.0).round(),
+                            sh.get("depth").as_num(80.0).max(0.1),
+                            sh.get("bias").as_num(0.002).max(0.0),
+                        ])
+                    }
+                    _ => {}
                 }
                 if !a.get("fogColor").is_null() {
                     self.fog_color = color(&a.get("fogColor"), [1.0; 3]);
@@ -1915,6 +2004,7 @@ impl Scene {
                 let hf = shape == "heightfield";
                 let o = Obj {
                     id: id.clone(),
+                    uid: next_gen(),
                     label,
                     mesh: obj_mesh(a, &shape, &size, None),
                     hf: if hf { Some(size.clone()) } else { None },
@@ -1937,6 +2027,7 @@ impl Scene {
                     puffs: a.get("puffs").items().iter().map(|v| v.as_num(0.0)).collect(),
                     dust: shape == "dust",
                     burst: if shape == "burst" { Some(Box::new(crate::burst::Burst::new(a))) } else { None },
+                    parts: None,
                     splats: if shape == "splats" {
                         self.splat_bytes.take().and_then(crate::splats::Splats::new).map(|r| Box::new(SplatRun::new(r, a)))
                     } else {
@@ -1946,6 +2037,8 @@ impl Scene {
                     uniforms: String::new(),
                     texture: String::new(),
                     uv_scale: [1.0, 1.0],
+                    normal_map: String::new(),
+                    normal_k: 1.0,
                     baked: String::new(),
                     forms: Vec::new(),
                     lod_px: Vec::new(),
@@ -1960,21 +2053,28 @@ impl Scene {
                     gball: std::cell::Cell::new((0, [0.0; 3], 0.0)),
                 };
                 let mut o = o;
+                if shape == "particles" {
+                    o.parts = Some(Box::new(crate::particles::Particles::new(a, o.color)));
+                }
                 // a baked mesh file: the object's mesh is one of its parts
                 // (a glTF model: its parts are its primitives by picture, each with its picture)
-                let (meshes, pics): (Vec<Mesh>, Vec<String>) = match self.mesh_gltf.take() {
+                let (meshes, pics): (Vec<Mesh>, Vec<GltfPics>) = match self.mesh_gltf.take() {
                     Some(g) => g.into_iter().unzip(),
-                    None => self.mesh_bytes.take().map(|b| mesh_file(&b)).unwrap_or_default().into_iter().map(|m| (m, String::new())).unzip(),
+                    None => self.mesh_bytes.take().map(|b| mesh_file(&b)).unwrap_or_default().into_iter().map(|m| (m, GltfPics::default())).unzip(),
                 };
                 let mut parts: Vec<Option<Mesh>> = meshes.into_iter().map(Some).collect();
                 if shape == "mesh" && !parts.is_empty() {
                     let k = a.get("part").as_num(0.0).max(0.0) as usize;
                     if let Some(m) = parts.get_mut(k).and_then(|m| m.take()) {
                         o.mesh = m;
-                        o.texture = pics.get(k).cloned().unwrap_or_default();
+                        if let Some(p) = pics.get(k) {
+                            o.texture = p.texture.clone();
+                            o.normal_map = p.normal.clone();
+                            o.normal_k = p.normal_k;
+                        }
                     }
                 }
-                read_texture(a, &self.dir, &mut o.texture, &mut o.uv_scale);
+                read_texture(a, &self.dir, &mut o);
                 lod_forms(&mut o, a, &shape, &size, &mut parts);
                 if o.burst.is_none() && o.splats.is_none() {
                     read_material(a, &mut o.shader, &mut o.uniforms);
@@ -2014,10 +2114,13 @@ impl Scene {
                         sp.set(a);
                     } else if o.burst.is_none() {
                         read_material(a, &mut o.shader, &mut o.uniforms);
-                        read_texture(a, &self.dir, &mut o.texture, &mut o.uv_scale);
+                        read_texture(a, &self.dir, o);
                     }
                     if let Some(l) = o.label.as_mut() {
                         l.set(a);
+                    }
+                    if let Some(p) = o.parts.as_mut() {
+                        p.set(a, o.color, false);
                     }
                     if let Some(b) = o.burst.as_mut() {
                         b.time = a.get("time").as_num(b.time);
@@ -2536,7 +2639,9 @@ impl Scene {
             if o.opacity <= 0.0 {
                 continue;
             }
-            for pf in o.puffs.chunks_exact(if o.dust { 8 } else { 6 }) {
+            // (particles: as puffs here, `Particles::puffs`)
+            let ppuffs = o.parts.as_ref().map(|p| p.puffs(o.pos));
+            for pf in ppuffs.as_deref().unwrap_or(&o.puffs).chunks_exact(if o.dust { 8 } else { 6 }) {
                 let c = add(o.pos, [pf[0], pf[1], pf[2]]);
                 let v = to_view(c);
                 let rgb = self.fogged_at(mul(o.color, pf[5]), c);
@@ -2704,11 +2809,17 @@ impl Scene {
         !o.texture.is_empty() && !o.mesh.uvs.is_empty() && o.mesh.uvs.len() == o.mesh.verts.len()
     }
 
+    /// Whether an object's normal map tilts its normals (it has one, its
+    /// corners' places on it, and a scale above 0).
+    fn bumped(o: &Obj) -> bool {
+        !o.normal_map.is_empty() && o.normal_k > 0.0 && !o.mesh.uvs.is_empty() && o.mesh.uvs.len() == o.mesh.verts.len()
+    }
+
     /// Whether the host draws an object per pixel through a mesh() hook (the
     /// game's, or the engine's own for a picture): see `mtris`.
     fn hooked(&self, o: &Obj) -> bool {
         // (an object out of focus is drawn apart, without hooks: `btris`)
-        self.mesh_ok && o.opacity >= 1.0 && !(self.blur_ok && o.blur > 0.0) && (!self.shader_key(&o.shader).is_empty() || Self::textured(o))
+        self.mesh_ok && o.opacity >= 1.0 && !(self.blur_ok && o.blur > 0.0) && (!self.shader_key(&o.shader).is_empty() || Self::textured(o) || Self::bumped(o))
     }
 
     /// The pictures to read on the CPU (lib.rs, before `render`): those of
@@ -2948,6 +3059,21 @@ impl Scene {
         self.eye = None;
     }
 
+    /// The light that casts shadows: the strongest directional one among the
+    /// GPU's (its index, the way to it).
+    fn shadow_light(&self) -> Option<(usize, V3)> {
+        self.lights.iter().take(GLIGHTS).enumerate().filter(|(_, l)| l.kind == "directional" && l.intensity > 0.0).max_by(|a, b| a.1.intensity.partial_cmp(&b.1.intensity).unwrap_or(std::cmp::Ordering::Equal)).map(|(i, l)| (i, norm(l.pos)))
+    }
+
+    /// The frames' time (seconds): GPU particles whose time the game does not set.
+    pub fn advance(&mut self, dt: f64) {
+        for o in self.objs.iter_mut() {
+            if let Some(p) = o.parts.as_mut() {
+                p.advance(dt);
+            }
+        }
+    }
+
     /// Whether the object is drawn on the GPU (`gdraws`) rather than face by face.
     fn on_gpu(&self, o: &Obj, phong: bool) -> bool {
         self.gpu_ok && o.visible && o.opacity >= 1.0 && o.label.is_none() && o.puffs.is_empty() && o.burst.is_none() && o.splats.is_none()
@@ -3067,10 +3193,36 @@ impl Scene {
                 }
             }
         }
-        let m = Rc::new(GMesh { id: next_gen(), data });
+        let m = self.shared_gmesh(data);
         kept.insert(0, (key, m.clone()));
         // (the levels of detail it swaps between, and a little more)
         kept.truncate(o.forms.len().max(1) + 1);
+        m
+    }
+
+    /// A GPU mesh of these corners: the one another object already has, else new.
+    fn shared_gmesh(&self, data: Vec<f32>) -> Rc<GMesh> {
+        use std::hash::{Hash, Hasher};
+        if data.len() > SHARE_MAX {
+            return Rc::new(GMesh { id: next_gen(), data });
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        data.len().hash(&mut h);
+        for x in data.iter() {
+            x.to_bits().hash(&mut h);
+        }
+        let h = h.finish();
+        let mut share = self.gshare.borrow_mut();
+        if let Some(m) = share.get(&h).and_then(|w| w.upgrade()) {
+            if m.data == data {
+                return m;
+            }
+        }
+        let m = Rc::new(GMesh { id: next_gen(), data });
+        share.insert(h, Rc::downgrade(&m));
+        if share.len() > 4096 {
+            share.retain(|_, w| w.strong_count() > 0);
+        }
         m
     }
 
@@ -3088,6 +3240,14 @@ impl Scene {
         v.extend_from_slice(&self.fog_color);
         let nl = self.lights.len().min(GLIGHTS);
         v.push(nl as f64);
+        // [21] where particles go (set later); [24..36] the shadow map: res, half
+        // size, half depth, middle (from the eye), the way to the sun, its number,
+        // bias, the light's index
+        v.resize(24, 0.0);
+        if let (Some(sh), Some((i, l))) = (self.shadow, self.shadow_light()) {
+            let c = sub(self.shadow_at.1, cam);
+            v.extend_from_slice(&[sh[1], sh[0] * 0.5, sh[2] * 0.5, c[0], c[1], c[2], l[0], l[1], l[2], (self.shadow_at.0 % (1 << 24)) as f64, sh[3], i as f64]);
+        }
         v.resize(GHEAD, 0.0);
         for l in self.lights.iter().take(nl) {
             let (kind, pos) = match l.kind.as_str() {
@@ -3141,6 +3301,22 @@ impl Scene {
             tris.extend_from_slice(&[x as f32, y as f32, d as f32, c[0] as f32, c[1] as f32, c[2] as f32]);
         };
         let (cam, r, u, f, focal, cx, cy) = self.view_basis(w, h);
+        // the shadow map's middle: a little ahead of the camera, on the map's
+        // pixels (no shimmer as the camera moves); the same for the second eye
+        if let (Some(sh), true) = (self.shadow, self.eye.is_none() || self.eye_no == 0) {
+            let c = add(self.cam, mul(f, sh[0] * 0.3));
+            let c = match self.shadow_light() {
+                Some((_, l)) => {
+                    let (x, y) = shadow_basis(l);
+                    let px = sh[0] / sh[1];
+                    let (a, b, z) = (dot(c, x), dot(c, y), dot(c, l));
+                    let (a, b) = ((a / px).round() * px, (b / px).round() * px);
+                    add(add(mul(x, a), mul(y, b)), mul(l, z))
+                }
+                None => c,
+            };
+            self.shadow_at = (self.shadow_at.0 + 1, c);
+        }
         self.fog_eye.set(cam);
         if let (Some(wt), true) = (self.water, with_sky) {
             // under water the background is the water itself, by the way each
@@ -3359,6 +3535,32 @@ impl Scene {
             if !o.visible {
                 continue;
             }
+            // GPU particles: one instanced draw, their places worked out there
+            if let (Some(p), true) = (o.parts.as_ref(), self.gpu_ok) {
+                if p.count() > 0 && o.opacity > 0.0 {
+                    let t = sub(o.pos, cam);
+                    let mut u = p.uniforms(o.pos);
+                    u[32] *= o.opacity as f32;
+                    let mut m = [0f32; 12];
+                    m[9..12].copy_from_slice(&[t[0] as f32, t[1] as f32, t[2] as f32]);
+                    gdraws.push(GDraw {
+                        obj: o.uid,
+                        mesh: p.randoms(),
+                        m,
+                        n: [0.0; 9],
+                        mat: [0.0; 4],
+                        hook: false,
+                        key: String::new(),
+                        uniforms: String::new(),
+                        texture: String::new(),
+                        uv: [1.0, 1.0],
+                        normal_map: String::new(),
+                        normal_k: 1.0,
+                        parts: Some(Rc::new(u)),
+                    });
+                }
+                continue;
+            }
             if let Some((lin, nrm, c, rad)) = g {
                 if *rad > 0.0 && unseen(*c, *rad, o.wsurf) {
                     continue;
@@ -3376,6 +3578,7 @@ impl Scene {
                     m[9 + k] = t[k] as f32;
                 }
                 gdraws.push(GDraw {
+                    obj: o.uid,
                     mesh: self.gpu_mesh(o, hook, lin),
                     m,
                     n,
@@ -3387,6 +3590,9 @@ impl Scene {
                     // (a game's hook has its picture without places too: it samples it by its own)
                     texture: if hook { self.hook_picture(o).to_string() } else { String::new() },
                     uv: [o.uv_scale[0] as f32, o.uv_scale[1] as f32],
+                    normal_map: if hook && Self::bumped(o) { o.normal_map.clone() } else { String::new() },
+                    normal_k: o.normal_k as f32,
+                    parts: None,
                 });
                 drawn += o.mesh.faces.len();
                 continue;
@@ -3405,7 +3611,9 @@ impl Scene {
             let phong = scene_phong && !blurred;
             let soft_from = tris.len();
             // puffs: see-through rings, added like the other see-through faces
-            for pf in o.puffs.chunks_exact(if o.dust { 8 } else { 6 }) {
+            // (particles where meshes are not drawn on the GPU: as puffs)
+            let ppuffs = o.parts.as_ref().map(|p| p.puffs(o.pos));
+            for pf in ppuffs.as_deref().unwrap_or(&o.puffs).chunks_exact(if o.dust { 8 } else { 6 }) {
                 let c = add(o.pos, [pf[0], pf[1], pf[2]]);
                 let v = to_view(c);
                 let rgb = self.fogged_at(mul(o.color, pf[5]), c);
@@ -3981,7 +4189,12 @@ impl Scene {
         self.plights = plights;
         self.menv = if mtris.is_empty() && gdraws.is_empty() && self.mgpu.is_empty() { Vec::new() } else { self.mesh_env(cam) };
         self.genv = if gdraws.is_empty() { Vec::new() } else { self.gpu_env(cam, r, u, f, focal, cx, cy, dn, df) };
+        // (where GPU particles go in `tris`: after the solid triangles, before the see-through ones)
+        if let Some(v) = self.genv.get_mut(21) {
+            *v = (t0 / 6) as f32;
+        }
         self.gdraws = gdraws;
+        self.gcam = cam;
         self.mtris = mtris;
         self.mbatches = mbatches;
     }
@@ -4002,6 +4215,13 @@ impl Scene {
         v.extend_from_slice(&[w.caustics, w.scale]);
         v.iter().map(|x| *x as f32).collect()
     }
+}
+
+/// The shadow map's x and y ways for the way to the sun `l` (lib/shadow.glsl `rg_shadow_basis`).
+fn shadow_basis(l: V3) -> (V3, V3) {
+    let a = if l[1].abs() < 0.99 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+    let x = norm(cross(a, l));
+    (x, cross(l, x))
 }
 
 /// An object's own point in the world (three.js's XYZ order, then the world
@@ -4256,6 +4476,41 @@ mod mesh_tests {
     }
 
     #[test]
+    fn shadows_put_the_suns_map_in_genv_the_same_for_both_eyes() {
+        let mut sc = Scene::new();
+        sc.command("camera", &rg_core::json::parse(r#"{ "x": 1e6, "y": 2, "z": 10, "lookAt": [1e6, 0, 0] }"#));
+        sc.command("light", &rg_core::json::parse(r#"{ "id": "amb", "type": "ambient", "intensity": 0.4 }"#));
+        sc.command("light", &rg_core::json::parse(r#"{ "id": "dim", "type": "directional", "x": 1, "y": 1, "z": 0, "intensity": 0.2 }"#));
+        sc.command("light", &rg_core::json::parse(r#"{ "id": "sun", "type": "directional", "x": 0, "y": 3, "z": 4, "intensity": 0.9 }"#));
+        sc.command("add", &rg_core::json::parse(r##"{ "id": "b", "shape": "box", "size": [1, 1, 1], "x": 1e6 }"##));
+        sc.gl = true;
+        sc.mesh_ok = true;
+        sc.gpu_ok = true;
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        assert!(sc.genv[24] == 0.0, "no shadows unless asked");
+        sc.command("scene", &rg_core::json::parse(r#"{ "shadows": { "size": 20, "res": 512 } }"#));
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        let g = sc.genv.clone();
+        assert_eq!((g[24], g[25], g[26]), (512.0, 10.0, 40.0));
+        // the strongest sun, its way; its index among the lights
+        assert!((g[30] - 0.0).abs() < 1e-6 && (g[31] - 0.6).abs() < 1e-6 && (g[32] - 0.8).abs() < 1e-6, "{:?}", &g[24..36]);
+        assert_eq!(g[35] as usize, sc.lights.iter().position(|l| l.intensity == 0.9).unwrap());
+        // the middle a little ahead of the camera, from the eye (small far from the origin)
+        assert!(g[27].abs() < 1.0 && g[29] < 0.0 && g[29] > -10.0, "{:?}", &g[27..30]);
+        // the next frame is another map; the second VR eye shares the first's
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        assert_eq!(sc.genv[33], g[33] + 1.0);
+        let stamp = sc.shadow_at.0;
+        sc.eye_no = 1;
+        sc.render_eye(crate::xr::Eye { pos: [1e6, 2.0, 10.0], r: [1.0, 0.0, 0.0], u: [0.0, 1.0, 0.0], f: [0.0, 0.0, -1.0], tan: [1.0, 1.0, 1.0, 1.0] });
+        assert_eq!(sc.shadow_at.0, stamp);
+        sc.command("scene", &rg_core::json::parse(r#"{ "shadows": false }"#));
+        sc.eye_no = 0;
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        assert_eq!(sc.genv[24], 0.0);
+    }
+
+    #[test]
     fn solid_meshes_go_to_the_gpu_placed_from_the_eye() {
         let mut sc = Scene::new();
         // far from the origin (Solar Pilot's real scale): the matrix is from the eye
@@ -4447,6 +4702,23 @@ mod mesh_tests {
     }
 
     #[test]
+    fn a_normal_map_goes_with_the_gpu_draw_and_set_takes_it_off() {
+        let mut sc = textured_square(r#", "normalMap": "img/n.png", "normalScale": 2"#);
+        sc.command("set", &rg_core::json::parse(r#"{ "id": "sq", "texture": "" }"#));
+        sc.mesh_ok = true;
+        sc.gpu_ok = true;
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        assert_eq!(sc.gdraws.len(), 1);
+        let d = &sc.gdraws[0];
+        // a normal map alone makes it go through the engine's hook
+        assert!(d.hook && d.key.is_empty() && d.texture.is_empty());
+        assert_eq!((d.normal_map.as_str(), d.normal_k), ("/games/t/img/n.png", 2.0));
+        sc.command("set", &rg_core::json::parse(r#"{ "id": "sq", "normalMap": "" }"#));
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        assert!(!sc.gdraws[0].hook && sc.gdraws[0].normal_map.is_empty());
+    }
+
+    #[test]
     fn without_the_hook_a_picture_colours_the_faces() {
         let mut sc = textured_square("");
         assert_eq!(sc.pictures_wanted(), vec!["/games/t/img/pic.png".to_string()]);
@@ -4529,7 +4801,7 @@ mod mesh_tests {
             "nodes": [{{ "mesh": 0 }}, {{ "mesh": 1, "translation": [5, 0, 0] }}],
             "meshes": [{{ "primitives": [{{ "attributes": {{ "POSITION": 0, "TEXCOORD_0": 1 }}, "material": 0 }}] }},
                        {{ "primitives": [{{ "attributes": {{ "POSITION": 0 }}, "material": 1 }}] }}],
-            "materials": [{{ "pbrMetallicRoughness": {{ "baseColorTexture": {{ "index": 0 }} }} }},
+            "materials": [{{ "pbrMetallicRoughness": {{ "baseColorTexture": {{ "index": 0 }} }}, "normalTexture": {{ "index": 0, "scale": 0.5 }} }},
                           {{ "pbrMetallicRoughness": {{ "baseColorFactor": [1, 0, 0, 1] }} }}],
             "textures": [{{ "source": 0 }}], "images": [{{ "bufferView": 2, "mimeType": "image/png" }}],
             "buffers": [{{ "byteLength": {} }}],
@@ -4556,17 +4828,20 @@ mod mesh_tests {
         assert_eq!(asset.images[0].ext(), "png");
         assert_eq!(asset.meshes[0][0].uv.len(), 3);
         assert_eq!(asset.meshes[0][0].image, Some(0));
+        assert_eq!(asset.meshes[0][0].normal, Some((0, 0.5)));
+        assert_eq!(asset.meshes[1][0].normal, None);
         assert!(asset.meshes[1][0].uv.is_empty());
         let mut sc = Scene::new();
         sc.set_gltf(&asset, &["/g/m.glb#0.png".to_string()]);
         sc.command("add", &rg_core::json::parse(r#"{ "id": "m", "shape": "mesh", "src": "m.glb" }"#));
         assert_eq!(sc.objs[0].texture, "/g/m.glb#0.png");
+        assert_eq!((sc.objs[0].normal_map.as_str(), sc.objs[0].normal_k), ("/g/m.glb#0.png", 0.5));
         assert_eq!(sc.objs[0].mesh.uvs, vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0]]);
         // part 1: the untextured one, red (linear 1 is sRGB 1), moved by its node
         sc.set_gltf(&asset, &["/g/m.glb#0.png".to_string()]);
         sc.command("add", &rg_core::json::parse(r#"{ "id": "n", "shape": "mesh", "src": "m.glb", "part": 1 }"#));
         let o = &sc.objs[1];
-        assert!(o.texture.is_empty() && o.mesh.uvs.is_empty());
+        assert!(o.texture.is_empty() && o.normal_map.is_empty() && o.mesh.uvs.is_empty());
         assert_eq!(o.mesh.verts[1], [6.0, 0.0, 0.0]);
         assert!((o.mesh.cols[0][0] - 1.0).abs() < 1e-6 && o.mesh.cols[0][1].abs() < 1e-6);
         // the 3D world colours the corners by the picture instead

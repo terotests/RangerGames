@@ -29,7 +29,11 @@ uniform vec3 g_amb;                  // ambient light
 uniform float g_uvk;                 // 1: the corners have places on a picture
 uniform vec4 g_sun;                  // the strongest directional light's way in the mesh's frame; w 1: it has horizons
 uniform vec3 g_l0, g_c0, g_l1, g_c1, g_l2, g_c2, g_l3, g_c3;   // directional lights: way, colour times intensity
-out vec3 v_p; out vec3 v_n; out vec3 v_col; out vec3 v_base; out vec3 v_amb; out vec3 v_sun; out vec2 v_uv; out vec3 v_dk;
+out vec3 v_p; out vec3 v_n; out vec3 v_col; out vec3 v_base; out vec3 v_amb; out vec3 v_sun;
+// (mesh.fs's picture)
+out vec2 v_uv; out vec3 v_dk;
+// (mesh.fs's normal map: none here)
+out vec3 v_lc; out vec3 v_ld;
 
 // scene3d.rs horizon_light: up is the way out from the middle through the corner
 float horizonLight(vec3 up, vec3 l) {
@@ -60,6 +64,8 @@ void main() {
   v_col = base * (g_amb + sun);
   v_uv = uv;
   v_dk = (g_amb + sun) * g_uvk;
+  v_lc = vec3(0.0);
+  v_ld = vec3(0.0, 1.0, 0.0);
   vec3 v = vec3(dot(g_m0, ps), dot(g_m1, ps), dot(g_m2, ps)) + g_t;
   // screen x = cx + v.x / z * focal, y = cy - v.y / z * focal, then xf; times z
   // (no division: the GPU cuts what is behind the eye)

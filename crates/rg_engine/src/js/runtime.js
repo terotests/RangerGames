@@ -609,7 +609,14 @@ function __handler(id, type) {
   return id ? __handlers[id + ":" + type] : undefined;
 }
 
+// One frame: arg is the engine's JSON (size, time, input, events…); the
+// answer is { tree, cmds, scene3d? }, which the engine reads from the value
+// itself (Script::call_json). __frame gives it as text for older hosts.
 function __frame(arg) {
+  return JSON.stringify(__frameObj(arg));
+}
+
+function __frameObj(arg) {
   var a = JSON.parse(arg);
   width = a.w;
   height = a.h;
@@ -703,7 +710,7 @@ function __frame(arg) {
   __cmds = [];
   // the RangerDOM renderer: the tree goes into the document, not to the engine
   if (typeof __rgDom === "object") { __rgDom.apply(tree); tree = null; }
-  return JSON.stringify(__scene3d ? { tree: tree, cmds: cmds, scene3d: __scene3d } : { tree: tree, cmds: cmds });
+  return __scene3d ? { tree: tree, cmds: cmds, scene3d: __scene3d } : { tree: tree, cmds: cmds };
 }
 
 // dev reload (scripts/dev.sh): rg.onHot(fn) gives the state to keep, the

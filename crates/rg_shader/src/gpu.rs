@@ -22,8 +22,10 @@ use std::rc::Rc;
 /// All in the object's own units.
 pub const GSTRIDE: usize = 16;
 
-/// Floats of [`GDraw::env`]-like frame data (`genv`), see `gmesh.vs`.
-pub const GHEAD: usize = 24;
+/// Floats of [`GDraw::env`]-like frame data (`genv`), see `gmesh.vs`; [21]
+/// is where GPU particles go in the scene's triangles (a corner); [24..36]
+/// the shadow map (scene3d.rs `gpu_env`, 0s without one).
+pub const GHEAD: usize = 36;
 /// Floats a light in `genv` after the head.
 pub const GLIGHT: usize = 20;
 /// The lights the vertex shader takes (a scene with more is drawn on the CPU).
@@ -40,6 +42,8 @@ pub struct GMesh {
 /// One object drawn from a [`GMesh`].
 #[derive(Clone)]
 pub struct GDraw {
+    /// the object's own number (the same in both eyes)
+    pub obj: u64,
     pub mesh: Rc<GMesh>,
     /// the object's own units to the world minus the eye: three columns, then the place
     pub m: [f32; 12],
@@ -56,4 +60,16 @@ pub struct GDraw {
     /// the picture (`texture`, "" none) and `textureRepeat`
     pub texture: String,
     pub uv: [f32; 2],
+    /// the normal map (`normalMap`, "" none) by the same places, and `normalScale`
+    pub normal_map: String,
+    pub normal_k: f32,
+    /// GPU particles (scene3d.rs "particles"): `mesh` is then their random
+    /// numbers (`PSTRIDE` each), `m`'s place the object's, and these the
+    /// numbers of shaders/particles/particles.vs's `rg_pu`
+    pub parts: Option<Rc<[f32; PU]>>,
 }
+
+/// Random numbers a GPU particle (particles.vs a_r0, a_r1).
+pub const PSTRIDE: usize = 8;
+/// Numbers of a particle system's draw (particles.vs `rg_pu`, 10 vec4).
+pub const PU: usize = 40;

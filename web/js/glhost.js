@@ -84,6 +84,8 @@
       attrib_pointer: function (i, size, t, norm, stride, off) { g().vertexAttribPointer(i, size, t, !!norm, stride, off); },
       draw_elements: function (mode, count, off) { g().drawElements(mode, count, g().UNSIGNED_INT, off); },
       draw_arrays: function (mode, first, count) { g().drawArrays(mode, first, count); },
+      draw_arrays_instanced: function (mode, first, count, n) { g().drawArraysInstanced(mode, first, count, n); },
+      attrib_divisor: function (i, d) { g().vertexAttribDivisor(i, d); },
       create_texture: function () { return self.put(g().createTexture()); },
       delete_texture: function (t) { var o = self.get(t); if (o) { g().deleteTexture(o); self.objs[t] = null; self.free.push(t); } },
       delete_buffer: function (b) { var o = self.get(b); if (o) { g().deleteBuffer(o); self.objs[b] = null; self.free.push(b); } },
@@ -125,6 +127,25 @@
       create_framebuffer: function () { return self.put(g().createFramebuffer()); },
       delete_framebuffer: function (f) { var o = self.get(f); if (o) { g().deleteFramebuffer(o); self.objs[f] = null; self.free.push(f); } },
       framebuffer_texture: function (t) { var gl = g(); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, self.get(t), 0); },
+      framebuffer_multiview: function (attach, t, samples, base, n) {
+        var gl = g(), e = gl.getExtension("OVR_multiview2");
+        if (!e || samples > 1) return 0;
+        e.framebufferTextureMultiviewOVR(gl.FRAMEBUFFER, attach, self.get(t), 0, base, n);
+        return 1;
+      },
+      create_shadow_map: function (size) {
+        var gl = g(), t = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, size, size);
+        return self.put(t);
+      },
+      framebuffer_depth: function (t) { var gl = g(); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, self.get(t), 0); },
+      create_texture_array: function (w, h, layers, fmt) {
+        var gl = g(), t = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+        gl.texStorage2D ? gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, fmt, w, h, layers) : 0;
+        return self.put(t);
+      },
       create_depth_stencil: function (w, h) {
         var gl = g(), rb = gl.createRenderbuffer();
         gl.bindRenderbuffer(gl.RENDERBUFFER, rb);

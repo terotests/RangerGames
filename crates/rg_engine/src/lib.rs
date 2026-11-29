@@ -30,6 +30,7 @@ pub mod globe;
 pub mod gltf;
 pub mod heights;
 pub mod lod;
+pub mod particles;
 pub mod motion;
 pub mod picture;
 pub mod rig;
@@ -293,6 +294,18 @@ impl GameInfo {
             member("updated", Json::Str(self.updated.clone())),
         ])
     }
+}
+
+/// One headset eye kept for a multiview pass (`Engine::xr_eye_multiview`).
+pub struct XrEyeFrame {
+    pub units: (f32, f32),
+    pub tris: Vec<f32>,
+    pub panel: Option<Vec<[f32; 6]>>,
+    pub over: Vec<f32>,
+    pub gdraws: Vec<rg_shader::gpu::GDraw>,
+    pub genv: Vec<f32>,
+    pub menv: Vec<f32>,
+    pub cam: [f64; 3],
 }
 
 pub struct Engine {
@@ -1020,6 +1033,7 @@ impl Engine {
             if let Some(e) = self.xr.eye(i, p, r, u, f) {
                 let s = e.symmetric();
                 self.xr_draw.clear();
+                self.scene.eye_no = i;
                 self.scene.render_eye_stream(s, &mut self.xr_draw);
                 let rig = self.world.borrow().rig();
                 if let Some(we) = rig.and_then(|(p, r, u, f)| self.xr.eye(i, p, r, u, f)) {
@@ -1035,6 +1049,7 @@ impl Engine {
             if self.scene.active {
                 let (p, r, u, f) = self.scene.rig();
                 if let Some(e) = self.xr.eye(i, p, r, u, f) {
+                    self.scene.eye_no = i;
                     self.scene.render_eye(e);
                 }
             }
@@ -1053,6 +1068,31 @@ impl Engine {
         self.xr_panel = self.xr.panel_clip(i);
         self.xr.pointer_tris(i, &mut self.xr_over);
         true
+    }
+
+    /// Draws headset eye `i` as `xr_eye` and keeps what a host needs to paint
+    /// both eyes in one multiview pass (rg_gl `render_eyes_multiview`); None
+    /// when the eye is not drawn or needs `render_eye` of its own (a draw
+    /// stream, out-of-focus objects, clouds, CPU-lit hooked meshes).
+    pub fn xr_eye_multiview(&mut self, i: usize) -> Option<XrEyeFrame> {
+        if !self.xr_eye(i) {
+            return None;
+        }
+        let s = &self.scene;
+        if self.xr_view.is_some() || !s.btris.is_empty() || !s.cloudv.is_empty() || !s.mtris.is_empty() || !s.mgpu.is_empty() {
+            return None;
+        }
+        let (uw, uh) = self.xr_eye_size(i);
+        Some(XrEyeFrame {
+            units: (uw as f32, uh as f32),
+            tris: s.tris.clone(),
+            panel: self.xr_panel.clone(),
+            over: self.xr_over.clone(),
+            gdraws: s.gdraws.clone(),
+            genv: s.genv.clone(),
+            menv: s.menv.clone(),
+            cam: s.gcam,
+        })
     }
 
     /// For an eye drawn from `xr_draw` into a rectangle of `pw` pixels wide:
@@ -1108,6 +1148,7 @@ impl Engine {
             if self.scene.active {
                 let (p, r, u, f) = self.scene.rig();
                 if let Some(e) = self.xr.eye(i, p, r, u, f) {
+                    self.scene.eye_no = i;
                     self.scene.render_eye(e);
                     let (ew, eh) = e.size();
                     xr::place_tris(&self.scene.tris, ew, eh, rect, &mut acc);
@@ -1404,6 +1445,7 @@ impl Engine {
         self.draw.clear();
         let dt = step / 1000.0;
         self.time += dt;
+        self.scene.advance(dt);
         // a host's compile errors of game shaders (rg_shader::explain) into the game's log
         for m in rg_shader::take_errors() {
             self.log.push(m);
@@ -1476,13 +1518,12 @@ impl Engine {
         self.xr.events.clear();
         self.lend_files(true);
         let p0 = now_ms();
-        let r = self.script.as_mut().unwrap().call("__frame", arg.write());
+        let r = self.script.as_mut().unwrap().call_json("__frameObj", arg.write());
         let p1 = now_ms();
         let out = self.script.as_mut().unwrap().take_output();
         self.log.extend(out);
         match r {
-            Ok(text) => {
-                let reply = json::parse(&text);
+            Ok(reply) => {
                 self.take_commands(&reply.get("cmds"));
                 let tree = reply.get("tree");
                 self.fluid.step(dt);
@@ -1673,6 +1714,46 @@ impl Engine {
             }
             None => (0.0, 0),
         }
+    }
+
+    /// CErXes's sampling profiler on or off (a tool's: rg_cli RG_PROF); the
+    /// sums start from zero when it is turned on
+    pub fn js_prof(&mut self, on: bool) {
+        if let Some(s) = &mut self.script {
+            let vm = &mut s.vm.vm;
+            vm.prof_on = on;
+            vm.prof_t = now_ms();
+            if on {
+                vm.prof_self.clear();
+                vm.prof_incl.clear();
+                vm.prof_mark.clear();
+            }
+        }
+    }
+
+    /// The profiler's functions, most self time first: (self ms, inclusive ms,
+    /// name and where its source starts)
+    pub fn js_prof_report(&self, top: usize) -> Vec<(f64, f64, String)> {
+        let mut out = Vec::new();
+        if let Some(s) = &self.script {
+            let vm = &s.vm.vm;
+            let mut idx: Vec<usize> = (0..vm.prof_self.len()).filter(|&i| vm.prof_self[i] > 0.0).collect();
+            idx.sort_by(|a, b| vm.prof_self[*b].partial_cmp(&vm.prof_self[*a]).unwrap());
+            for &i in idx.iter().take(top) {
+                let p = &vm.protos[i];
+                let name = if p.name.is_empty() { String::from("<anonymous>") } else { p.name.clone() };
+                let mut at = String::new();
+                if let Some(src) = p.src.as_str() {
+                    let text = vm.sref(src).to_string();
+                    let start = p.src_start.max(0) as usize;
+                    let line = text.chars().take(start).filter(|c| *c == '\n').count() + 1;
+                    let head: String = text.chars().skip(start).take(50).collect::<String>().replace('\n', " ");
+                    at = format!(":{} {}", line, head);
+                }
+                out.push((vm.prof_self[i], vm.prof_incl[i], format!("{}{}", name, at)));
+            }
+        }
+        out
     }
 
     /// the live JS objects by kind and first property names, most first (a test's)
