@@ -717,20 +717,21 @@ struct Obj {
     /// a new number whenever `mesh` is replaced (a new heightfield, a level of
     /// detail): `cache` is for one mesh
     gen: u64,
-    /// the corners in the world, their smooth normals and colours, and a ball
-    /// round them, kept while the object neither moves nor changes: a reef of
-    /// still corals is worked out once, not twice a frame (each eye)
+    /// the corners in the world and a ball round them, kept while the object
+    /// neither moves nor changes: a reef of still corals is placed once, not
+    /// twice a frame (each eye), and a coral out of view is left out by its ball
     cache: Option<Box<WorldCache>>,
+    /// a smooth mesh's corners kept from frame to frame while nothing they come from
+    /// changes (render_gl): the key (turn, scale, colour, mesh, the sun's way), the
+    /// normals, the colours and the sun reaching each corner (`horizon_light`)
+    corners: std::cell::RefCell<(Vec<f64>, Vec<V3>, Vec<V3>, Vec<f64>)>,
 }
 
-/// An object's world corners and what follows from them (`Obj::cache`).
+/// An object's world corners and the ball round them (`Obj::cache`).
 struct WorldCache {
     /// gen, visible, emissive, pos, rot, scale, wy, color
     key: [f64; 16],
     world: Vec<V3>,
-    /// smooth meshes: a normal and a colour a corner (else empty)
-    vn: Vec<V3>,
-    vc: Vec<V3>,
     /// the ball round the corners: its middle and reach
     centre: V3,
     radius: f64,
@@ -769,32 +770,6 @@ impl Obj {
             let p = if self.wy != 0.0 { [p[0] * cw + p[2] * sw, p[1], -p[0] * sw + p[2] * cw] } else { p };
             add(p, self.pos)
         }).collect();
-        // smooth meshes: a normal and a colour a corner, the area-weighted
-        // mean of the faces round it (the colours: plain mean)
-        let (vn, vc): (Vec<V3>, Vec<V3>) = if self.smooth && !self.mesh.faces.is_empty() {
-            let mut vn = vec![[0.0; 3]; world.len()];
-            let mut vc = vec![[0.0; 3]; world.len()];
-            let mut cnt = vec![0.0f64; world.len()];
-            for (fi, face) in self.mesh.faces.iter().enumerate() {
-                let a = world[face[0]];
-                let n = cross(sub(world[face[1]], a), sub(world[face[face.len() - 1]], a));
-                let (fc, _) = self.mesh.face_paint(fi, self.color, self.emissive);
-                for &i in face.iter() {
-                    vn[i] = add(vn[i], n);
-                    vc[i] = add(vc[i], fc);
-                    cnt[i] += 1.0;
-                }
-            }
-            for i in 0..world.len() {
-                vn[i] = norm(vn[i]);
-                if cnt[i] > 0.0 {
-                    vc[i] = mul(vc[i], 1.0 / cnt[i]);
-                }
-            }
-            (vn, vc)
-        } else {
-            (Vec::new(), Vec::new())
-        };
         let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
         for p in world.iter() {
             for k in 0..3 {
@@ -804,7 +779,7 @@ impl Obj {
         }
         let centre = if world.is_empty() { self.pos } else { mul(add(lo, hi), 0.5) };
         let radius = world.iter().map(|p| { let d = sub(*p, centre); dot(d, d) }).fold(0.0, f64::max).sqrt();
-        self.cache = Some(Box::new(WorldCache { key, world, vn, vc, centre, radius }));
+        self.cache = Some(Box::new(WorldCache { key, world, centre, radius }));
     }
 }
 
@@ -1593,6 +1568,7 @@ impl Scene {
                     lod_margin: a.get("lodMargin").as_num(0.15).clamp(0.0, 0.9),
                     gen: next_gen(),
                     cache: None,
+                    corners: Default::default(),
                 };
                 let mut o = o;
                 // a baked mesh file: the object's mesh is one of its parts
@@ -2711,17 +2687,53 @@ impl Scene {
                     }
                 }
             }
-            let (vn, vc) = (&cache.vn, &cache.vc);
-            // a baked mesh's own shadow: how much of the strongest directional light
-            // reaches each corner (`horizon_light`); 1 without horizons
-            let vsun: Vec<f64> = match self.lights.iter().filter(|l| l.kind == "directional").max_by(|a, b| a.intensity.partial_cmp(&b.intensity).unwrap_or(std::cmp::Ordering::Equal)) {
-                Some(sunl) if !vn.is_empty() && o.mesh.horizon.len() == world.len() => {
-                    let l = norm(sunl.pos);
-                    let (yv, xv) = (norm(sub(turned(o, [0.0, 1.0, 0.0]), o.pos)), norm(sub(turned(o, [1.0, 0.0, 0.0]), o.pos)));
-                    world.iter().zip(o.mesh.horizon.iter()).map(|(p, h)| horizon_light(h, norm(sub(*p, o.pos)), yv, xv, l)).collect()
+            // smooth meshes: a normal and a colour a corner, the area-weighted
+            // mean of the faces round it (the colours: plain mean); and a baked
+            // mesh's own shadow: how much of the strongest directional light reaches
+            // each corner (`horizon_light`; 1 without horizons). None of it depends on
+            // the eye or on the object's place, so it is kept while the object's turn,
+            // size, colour and mesh and the light's way stay (a rock standing still)
+            let smooth = o.smooth && !o.mesh.faces.is_empty();
+            let sunl = self.lights.iter().filter(|l| l.kind == "directional").max_by(|a, b| a.intensity.partial_cmp(&b.intensity).unwrap_or(std::cmp::Ordering::Equal)).map(|l| norm(l.pos));
+            let mut kept = o.corners.borrow_mut();
+            if smooth {
+                let sl = sunl.unwrap_or([0.0; 3]);
+                let sum = o.mesh.verts.iter().fold(0.0, |a, v| a + v[0] + 2.0 * v[1] + 3.0 * v[2]);
+                let key = vec![o.rot[0], o.rot[1], o.rot[2], o.wy, o.scale[0], o.scale[1], o.scale[2], o.color[0], o.color[1], o.color[2],
+                    if o.emissive { 1.0 } else { 0.0 }, world.len() as f64, o.mesh.faces.len() as f64, o.mesh.cols.len() as f64, o.mesh.horizon.len() as f64, sum, sl[0], sl[1], sl[2]];
+                if kept.0 != key {
+                    let mut vn = vec![[0.0; 3]; world.len()];
+                    let mut vc = vec![[0.0; 3]; world.len()];
+                    let mut cnt = vec![0.0f64; world.len()];
+                    for (fi, face) in o.mesh.faces.iter().enumerate() {
+                        let a = world[face[0]];
+                        let n = cross(sub(world[face[1]], a), sub(world[face[face.len() - 1]], a));
+                        let (fc, _) = o.mesh.face_paint(fi, o.color, o.emissive);
+                        for &i in face.iter() {
+                            vn[i] = add(vn[i], n);
+                            vc[i] = add(vc[i], fc);
+                            cnt[i] += 1.0;
+                        }
+                    }
+                    for i in 0..world.len() {
+                        vn[i] = norm(vn[i]);
+                        if cnt[i] > 0.0 {
+                            vc[i] = mul(vc[i], 1.0 / cnt[i]);
+                        }
+                    }
+                    let vsun: Vec<f64> = match sunl {
+                        Some(l) if o.mesh.horizon.len() == world.len() => {
+                            let (yv, xv) = (norm(sub(turned(o, [0.0, 1.0, 0.0]), o.pos)), norm(sub(turned(o, [1.0, 0.0, 0.0]), o.pos)));
+                            world.iter().zip(o.mesh.horizon.iter()).map(|(p, h)| horizon_light(h, norm(sub(*p, o.pos)), yv, xv, l)).collect()
+                        }
+                        _ => Vec::new(),
+                    };
+                    *kept = (key, vn, vc, vsun);
                 }
-                _ => Vec::new(),
-            };
+            } else if !kept.0.is_empty() {
+                *kept = Default::default();
+            }
+            let (vn, vc, vsun): (&Vec<V3>, &Vec<V3>, &Vec<f64>) = (&kept.1, &kept.2, &kept.3);
             let sun_at = |i: usize| vsun.get(i).copied().unwrap_or(1.0);
             // a smooth corner's light is the same for every face round it (shiny
             // glints aside, which use the corner too): worked out once
@@ -2729,7 +2741,98 @@ impl Scene {
             let mut vhook: Vec<Option<[f32; 18]>> = vec![None; vn.len()];
             // a game's mesh() hook (rg.shader kind "mesh")
             let mkey = if self.mesh_ok && !o.shader.is_empty() { self.shader_key(&o.shader) } else { "" };
+            // A smooth, solid, lit mesh (a rock of 20 000 triangles): a corner goes to the
+            // screen and gets its light once, not once for each triangle round it, and a
+            // triangle that faces the eye with all of it in front of the near plane is
+            // written straight out. The rest (cut by the near plane, the back of a
+            // double mesh) goes the general way below, with the same result.
+            let fast = !vn.is_empty() && o.opacity >= 1.0 && !o.wsurf && self.water.is_none() && !o.emissive && o.mesh.glow.is_empty()
+                && (!mkey.is_empty() || !phong || !vsun.is_empty());
+            let mut vscr: Vec<Option<V3>> = vec![None; if fast { world.len() } else { 0 }];
+            let mut vfin: Vec<Option<[f32; 3]>> = vec![None; if fast { world.len() } else { 0 }];
             for (fi, face) in o.mesh.faces.iter().enumerate() {
+                if fast && face.len() == 3 {
+                    let (pa, pb, pc) = (world[face[0]], world[face[1]], world[face[2]]);
+                    let towards = sub(mul(add(add(pa, pb), pc), 1.0 / 3.0), cam);
+                    if dot(cross(sub(pb, pa), sub(pc, pa)), towards) > 0.0 {
+                        if !o.double {
+                            continue;
+                        }
+                    } else {
+                        let mut q = [[0.0; 3]; 3];
+                        let mut whole = true;
+                        for (k, &i) in face.iter().enumerate() {
+                            let sp = match vscr[i] {
+                                Some(sp) => sp,
+                                None => {
+                                    let v = to_view(world[i]);
+                                    let sp = if v[2] >= near { [cx + v[0] / v[2] * focal, cy - v[1] / v[2] * focal, v[2]] } else { [0.0, 0.0, v[2]] };
+                                    vscr[i] = Some(sp);
+                                    sp
+                                }
+                            };
+                            if sp[2] < near {
+                                whole = false;
+                                break;
+                            }
+                            q[k] = sp;
+                        }
+                        if whole {
+                            if q[0][0].max(q[1][0]).max(q[2][0]) < 0.0 || q[0][1].max(q[1][1]).max(q[2][1]) < 0.0
+                                || q[0][0].min(q[1][0]).min(q[2][0]) > w || q[0][1].min(q[1][1]).min(q[2][1]) > h {
+                                continue;
+                            }
+                            if !mkey.is_empty() {
+                                let start = mtris.len() / MSTRIDE;
+                                for (k, &i) in face.iter().enumerate() {
+                                    let corner = match vhook[i] {
+                                        Some(v) => v,
+                                        None => {
+                                            let (p, nn, base) = (world[i], vn[i], vc[i]);
+                                            let col = self.fogged_at(self.shade_sunlit(nn, p, base, o.shiny, cam, o.env, sun_at(i)), p);
+                                            let (rest, sun, _) = self.light_parts(nn, p, 0.0, cam, o.env);
+                                            let mut v = [0f32; 18];
+                                            for (j, x) in [p, nn, col, base, rest, mul(sun, sun_at(i))].iter().flatten().enumerate() {
+                                                v[j] = *x as f32;
+                                            }
+                                            vhook[i] = Some(v);
+                                            v
+                                        }
+                                    };
+                                    mtris.extend_from_slice(&[q[k][0] as f32, q[k][1] as f32, d(q[k][2]) as f32, q[k][2] as f32]);
+                                    mtris.extend_from_slice(&corner);
+                                }
+                                match mbatches.last_mut() {
+                                    Some(bt) if bt.0 == mkey && bt.1 == o.uniforms && bt.2 + bt.3 == start => bt.3 += 3,
+                                    _ => mbatches.push((mkey.to_string(), o.uniforms.clone(), start, 3)),
+                                }
+                            } else {
+                                for (k, &i) in face.iter().enumerate() {
+                                    let cc = match vfin[i] {
+                                        Some(cc) => cc,
+                                        None => {
+                                            let lit = match vlit[i] {
+                                                Some(c) => c,
+                                                None => {
+                                                    let c = self.shade_sunlit(vn[i], world[i], vc[i], o.shiny, cam, o.env, sun_at(i));
+                                                    vlit[i] = Some(c);
+                                                    c
+                                                }
+                                            };
+                                            let c = self.fogged_at(lit, world[i]);
+                                            let cc = [c[0] as f32, c[1] as f32, c[2] as f32];
+                                            vfin[i] = Some(cc);
+                                            cc
+                                        }
+                                    };
+                                    tris.extend_from_slice(&[q[k][0] as f32, q[k][1] as f32, d(q[k][2]) as f32, cc[0], cc[1], cc[2]]);
+                                }
+                            }
+                            drawn += 1;
+                            continue;
+                        }
+                    }
+                }
                 let a = world[face[0]];
                 let b = world[face[1]];
                 let c = world[face[face.len() - 1]];
@@ -3335,6 +3438,34 @@ mod mesh_tests {
         assert_eq!(o.forms.len(), 2);
         assert_eq!(o.forms[1].faces.len(), 1);
         assert!(sc.mesh_bytes.is_none());
+    }
+
+    #[test]
+    fn a_smooth_mesh_keeps_its_corners_until_it_turns_or_the_light_does() {
+        let mut sc = Scene::new();
+        sc.command("camera", &rg_core::json::parse(r#"{ "x": 0, "y": 0, "z": 10, "lookAt": [0, 0, 0] }"#));
+        sc.command("light", &rg_core::json::parse(r#"{ "id": "sun", "type": "directional", "x": 1, "y": 0, "z": 1, "intensity": 1 }"#));
+        sc.command("add", &rg_core::json::parse(r##"{ "id": "ridge", "shape": "mesh", "color": "#ffffff", "smooth": true,
+            "verts": [-1,0,0, 0,-1,1, 0,1,1, 1,0,0], "tris": [0,1,2, 2,1,3] }"##));
+        sc.gl = true;
+        let cols = |sc: &mut Scene| -> Vec<f32> {
+            sc.render(&mut DrawStream::new(), 400.0, 400.0);
+            let n = sc.tris.len();
+            (0..6).map(|i| sc.tris[n - 36 + i * 6 + 3]).collect()
+        };
+        let first = cols(&mut sc);
+        // moved: the same light on the corners
+        sc.command("set", &rg_core::json::parse(r#"{ "id": "ridge", "x": 0.5 }"#));
+        assert_eq!(cols(&mut sc), first);
+        // turned, a new light, a new colour: each changes them
+        sc.command("set", &rg_core::json::parse(r#"{ "id": "ridge", "ry": 0.6 }"#));
+        let turned = cols(&mut sc);
+        assert!(turned != first, "{:?}", turned);
+        sc.command("light", &rg_core::json::parse(r#"{ "id": "sun", "type": "directional", "x": -1, "y": 0, "z": 1, "intensity": 1 }"#));
+        let relit = cols(&mut sc);
+        assert!(relit != turned, "{:?}", relit);
+        sc.command("set", &rg_core::json::parse(r##"{ "id": "ridge", "color": "#804020" }"##));
+        assert!(cols(&mut sc) != relit);
     }
 
     #[test]
