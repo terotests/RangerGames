@@ -99,7 +99,7 @@ fn run(args: &[String]) -> i32 {
     // RG_RETAINCHECK: each paint-only frame is drawn the full way too and
     // compared (the count of differing frames is printed)
     e.ui.check = std::env::var("RG_RETAINCHECK").is_ok();
-    // RG_PROF=n: CErXes's profiler from frame n on; its table at the end
+    // RG_PROF=n: CErXes's profiler from frame n on; its table (RG_PROF_TOP rows, 40) at the end
     let prof_from: usize = std::env::var("RG_PROF").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let t0 = std::time::Instant::now();
     let mut status = 0;
@@ -147,7 +147,7 @@ fn run(args: &[String]) -> i32 {
     if prof_from > 0 {
         e.js_prof(false);
         println!("  self ms   incl ms  function (from frame {})", prof_from);
-        for (s, i, name) in e.js_prof_report(40) {
+        for (s, i, name) in e.js_prof_report(std::env::var("RG_PROF_TOP").ok().and_then(|v| v.parse().ok()).unwrap_or(40)) {
             println!("{:9.1} {:9.1}  {}", s, i, name);
         }
     }
@@ -174,6 +174,15 @@ fn dump(e: &Engine) {
             "k{} x{:.0} y{:.0} w{:.0} h{:.0} rgba({},{},{},{:.2}) t{} rot{} {}",
             n[i], n[i + 1], n[i + 2], n[i + 3], n[i + 4], n[i + 5], n[i + 6], n[i + 7], n[i + 8], n[i + 13], n[i + 14], text
         );
+        // a path's points (RG_DUMP=pts)
+        if (n[i] == 6.0 || n[i] == 7.0) && std::env::var("RG_DUMP").map(|v| v == "pts").unwrap_or(false) && n[i + 17] as u32 & 1 == 0 {
+            let e0 = i + rg_engine::draw::HEADER;
+            let np = n[e0] as usize;
+            let pts: Vec<String> = n[e0 + 1..e0 + 1 + np].iter().map(|v| format!("{:.1}", v)).collect();
+            let ne = n[e0 + 1 + np] as usize;
+            let ends: Vec<String> = n[e0 + 2 + np..e0 + 2 + np + ne].iter().map(|v| format!("{}", v)).collect();
+            println!("  pts {} ends {}", pts.join(","), ends.join(","));
+        }
         i += rg_engine::draw::HEADER + n[i + 22] as usize;
     }
 }
