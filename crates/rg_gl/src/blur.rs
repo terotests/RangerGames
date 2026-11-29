@@ -22,8 +22,10 @@ out vec2 t;
 void main() { t = uv; gl_Position = vec4(p, depth * 2.0 - 1.0, 1.0); }";
 
 /// (highp: a picture's texel is finer than a mediump coordinate can tell on a phone's GPU)
-/// One way of the Gaussian: 13 taps half a sigma apart (`dir`: a texel that
-/// way, `sg`: sigma in texels), kept inside `lim` (the level's part of the picture).
+/// One way of the Gaussian: 9 taps three quarters of a sigma apart, out to 3
+/// sigma (`dir`: a texel that way, `sg`: sigma in texels; the texture's own
+/// smoothing fills between the taps), kept inside `lim` (the level's part of
+/// the picture).
 const BLUR_FS: &str = "#version 300 es
 precision highp float;
 uniform sampler2D tex;
@@ -35,8 +37,8 @@ out vec4 o;
 void main() {
   vec4 a = texture(tex, t);
   float w = 1.0;
-  for (int i = 1; i <= 6; i++) {
-    float x = float(i) * 0.5;
+  for (int i = 1; i <= 4; i++) {
+    float x = float(i) * 0.75;
     float g = exp(-0.5 * x * x);
     vec2 d = dir * (x * sg);
     a += g * (texture(tex, clamp(t + d, lim.xy, lim.zw)) + texture(tex, clamp(t - d, lim.xy, lim.zw)));
@@ -90,11 +92,15 @@ pub struct Blur {
     pub pixels: u32,
 }
 
-/// The picture is this many times coarser than the screen: the softer, the coarser.
+/// The picture is this many times coarser than the screen: the softer, the
+/// coarser. Half size already from a sigma of one pixel: a level can be as big
+/// as the screen (roads seen from above), and at full size its three passes
+/// over a VR eye cost more than the rest of the frame (Quest, 2026-11-29: the
+/// launch's climb at 49-56 frames a second while the roads were a little soft).
 pub fn coarse(sigma_px: f32) -> i32 {
-    if sigma_px < 2.0 {
+    if sigma_px < 1.0 {
         1
-    } else if sigma_px < 8.0 {
+    } else if sigma_px < 4.0 {
         2
     } else {
         4
@@ -353,9 +359,10 @@ mod tests {
 
     #[test]
     fn a_softer_level_gets_a_coarser_picture() {
-        assert_eq!(coarse(1.0), 1);
-        assert_eq!(coarse(3.0), 2);
-        assert_eq!(coarse(12.0), 4);
+        assert_eq!(coarse(0.6), 1);
+        assert_eq!(coarse(1.5), 2);
+        assert_eq!(coarse(3.9), 2);
+        assert_eq!(coarse(6.0), 4);
     }
 
     #[test]
