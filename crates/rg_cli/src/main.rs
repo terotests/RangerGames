@@ -7,7 +7,18 @@
 //!   rg_cli test <games dir> [frames]      runs every game with taps all over the screen;
 //!                                         fails when a script throws
 //!   rg_cli shaders <dir> [defines]       every built-in shader stage (shaders/) assembled, one file each
+//!   rg_cli shot <games dir> <game> --at S --out f.png   a frame painted with the
+//!                                         engine's GL renderer (EGL: Mesa / ANGLE), frame times
+//!   rg_cli check <games dir> [game…]      starts each game and runs it a few seconds;
+//!                                         script errors with the source line shown
+//!   rg_cli compare a.png b.png [--out d.png]  how much two pictures differ
+//!   rg_cli new <games dir> <id> [name]    a new game folder, with AGENTS.md / CLAUDE.md
 //!   RG_LANG=en|es before either: the games in English or Spanish
+//!
+//! The same program is built as `rg` (docs/cli.md).
+
+mod scaffold;
+mod shot;
 
 use rg_core::vfs::Vfs;
 use rg_engine::Engine;
@@ -302,6 +313,183 @@ fn shaders(args: &[String]) -> i32 {
     if bad > 0 { 1 } else { 0 }
 }
 
+const HELP: &str = "rg: the RangerGames engine from the command line (docs/cli.md)
+
+  rg new <games dir> <id> [name]     a new game: game.json, game.tsx, style.css, AGENTS.md, CLAUDE.md
+  rg check <games dir> [game…]       start each game, run it 3 s with taps; errors with the source line
+  rg shot <games dir> <game> [--at S[,S…]] [--out f.png] [--sheet] [--set key=json] [--tap x,y@S]
+                                     a real GL frame (shaders, clouds, blur, shadows) as a PNG + frame times
+  rg compare <a.png> <b.png> [--out diff.png]   how much two pictures differ
+  rg run <games dir> <game> [frames] what a game drew, as text (host commands, log)
+  rg test <games dir> [frames]       every game with taps all over; fails when a script throws
+  rg pack <dir> <out.rgpk>           a folder as a pack (web, Android)
+
+  rg shot --help for its options";
+
+/// An engine error with the line of the game's source it points at, when it
+/// names one (\"game.tsx:12:5\", \"line 12\").
+pub fn explain_error(games: &str, game: &str, err: &str) -> String {
+    let mut out = err.to_string();
+    let dir = Path::new(games).join(game);
+    // file:line(:col)
+    let mut found: Option<(String, usize, usize)> = None;
+    for word in err.split(|c: char| c.is_whitespace() || c == '(' || c == ')' || c == ',') {
+        let parts: Vec<&str> = word.split(':').collect();
+        if parts.len() >= 2 {
+            let file = parts[0].trim_start_matches('/');
+            let file = file.strip_prefix(&format!("games/{}/", game)).unwrap_or(file);
+            if let Ok(line) = parts[1].parse::<usize>() {
+                let col = parts.get(2).and_then(|c| c.parse::<usize>().ok()).unwrap_or(0);
+                if dir.join(file).is_file() {
+                    found = Some((file.to_string(), line, col));
+                    break;
+                }
+            }
+        }
+    }
+    if found.is_none() {
+        // "line N" (and "column M") in the message: the game's main file
+        let lw: Vec<&str> = err.split(|c: char| !c.is_alphanumeric()).collect();
+        for i in 0..lw.len().saturating_sub(1) {
+            if lw[i] == "line" {
+                if let Ok(line) = lw[i + 1].parse::<usize>() {
+                    let col = (i + 2..lw.len().saturating_sub(1)).find(|&j| lw[j] == "column" || lw[j] == "col").and_then(|j| lw[j + 1].parse().ok()).unwrap_or(0);
+                    found = Some(("game.tsx".to_string(), line, col));
+                    break;
+                }
+            }
+        }
+    }
+    if found.is_none() {
+        // a run-time error has no place (CErXes keeps none): the lines of
+        // the game's sources that name what it is about
+        let mut word = String::new();
+        if let Some(i) = err.find(" is not defined") {
+            word = err[..i].rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).next().unwrap_or("").to_string();
+        } else if let Some(i) = err.find(" is not a function") {
+            word = err[..i].rsplit(|c: char| c.is_whitespace() || c == ':').next().unwrap_or("").to_string();
+        } else if let Some(i) = err.find("(reading '") {
+            let rest = &err[i + 10..];
+            word = format!(".{}", rest.split('\'').next().unwrap_or(""));
+        }
+        if !word.is_empty() && word != "." {
+            let mut hits = Vec::new();
+            let mut files = Vec::new();
+            fn walk(d: &Path, out: &mut Vec<std::path::PathBuf>) {
+                if let Ok(rd) = std::fs::read_dir(d) {
+                    for e in rd.flatten() {
+                        let p = e.path();
+                        if p.is_dir() {
+                            walk(&p, out);
+                        } else if matches!(p.extension().and_then(|x| x.to_str()), Some("tsx" | "ts" | "js")) {
+                            out.push(p);
+                        }
+                    }
+                }
+            }
+            walk(&dir, &mut files);
+            files.sort();
+            let is_id = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+            for f in files.iter() {
+                let Ok(src) = std::fs::read_to_string(f) else { continue };
+                for (n, l) in src.lines().enumerate() {
+                    let mut from = 0;
+                    while let Some(i) = l[from..].find(word.as_str()) {
+                        let at = from + i;
+                        let before = l[..at].chars().last();
+                        let after = l[at + word.len()..].chars().next();
+                        if !before.map(|c| is_id(c) && !word.starts_with('.')).unwrap_or(false) && !after.map(is_id).unwrap_or(false) {
+                            hits.push(format!("{:5} | {}  ({})", n + 1, l.trim(), f.strip_prefix(&dir).unwrap_or(f).display()));
+                            break;
+                        }
+                        from = at + word.len();
+                    }
+                }
+            }
+            if !hits.is_empty() {
+                out.push_str(&format!("\n  lines naming `{}`:", word.trim_start_matches('.')));
+                for h in hits.iter().take(6) {
+                    out.push_str(&format!("\n{}", h));
+                }
+                if hits.len() > 6 {
+                    out.push_str(&format!("\n      … {} more", hits.len() - 6));
+                }
+            }
+        }
+    }
+    if let Some((file, line, col)) = found {
+        if let Ok(src) = std::fs::read_to_string(dir.join(&file)) {
+            let lines: Vec<&str> = src.lines().collect();
+            if line >= 1 && line <= lines.len() {
+                out.push_str(&format!("\n  --> {}/{}:{}{}", dir.display(), file, line, if col > 0 { format!(":{}", col) } else { String::new() }));
+                for l in line.saturating_sub(2).max(1)..=(line + 1).min(lines.len()) {
+                    out.push_str(&format!("\n{:5} | {}", l, lines[l - 1]));
+                    if l == line && col > 0 {
+                        out.push_str(&format!("\n      | {}^", " ".repeat(col - 1)));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `rg check <games dir> [game…]`: each game started and run 3 s with taps
+/// over its screen and a few keys; a script error fails it, shown with its line.
+fn check(args: &[String]) -> i32 {
+    if args.is_empty() {
+        eprintln!("rg check <games dir> [game…]");
+        return 2;
+    }
+    let probe = engine_for(&args[0]);
+    let ids: Vec<String> = if args.len() > 1 { args[1..].to_vec() } else { probe.games().iter().map(|g| g.id.clone()).collect() };
+    let mut failed = 0;
+    for id in ids.iter() {
+        let mut e = engine_for(&args[0]);
+        if let Err(err) = e.start(id) {
+            failed += 1;
+            for l in e.log.drain(..) {
+                println!("  log: {}", l);
+            }
+            println!("FAIL  {}: {}", id, explain_error(&args[0], id, &err));
+            continue;
+        }
+        let mut bad = None;
+        let mut logs = Vec::new();
+        for f in 1..=180usize {
+            if f % 20 == 0 {
+                let k = f / 20;
+                let x = ((k * 37) % 10) as f64 / 10.0 * e.ui.width + 18.0;
+                let y = ((k * 53) % 10) as f64 / 10.0 * e.ui.height + 18.0;
+                let (sx, sy) = (x * e.scale + e.off_x, y * e.scale + e.off_y);
+                e.pointer(0, 1, sx, sy);
+                e.pointer(2, 1, sx, sy);
+            }
+            if let Err(err) = e.frame(1000.0 / 60.0) {
+                bad = Some(format!("frame {} ({:.2} s): {}", f, f as f64 / 60.0, explain_error(&args[0], id, &err)));
+                break;
+            }
+            e.take_host_commands();
+            logs.extend(e.log.drain(..));
+            if e.game.as_ref().map(|x| &x.id != id).unwrap_or(true) {
+                break; // the game closed itself (a tap on ✕)
+            }
+        }
+        let warn: Vec<&String> = logs.iter().filter(|l| l.contains("rror") || l.contains("arning") || l.contains("not found")).collect();
+        match bad {
+            Some(m) => {
+                failed += 1;
+                println!("FAIL  {}: {}", id, m);
+            }
+            None => println!("ok    {} ({} draw commands){}", id, e.draw.count, if warn.is_empty() { String::new() } else { format!(", {} warnings", warn.len()) }),
+        }
+        for w in warn.iter().take(5) {
+            println!("  log: {}", w);
+        }
+    }
+    if failed > 0 { 1 } else { 0 }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(|s| s.as_str()) {
@@ -309,8 +497,25 @@ fn main() {
         Some("run") => run(&args[1..]),
         Some("test") => test(&args[1..]),
         Some("shaders") => shaders(&args[1..]),
-        _ => {
-            eprintln!("rg_cli pack | run | test | shaders  (see the source's header)");
+        Some("shot") => match shot::parse(&args[1..]) {
+            Ok(o) => {
+                let e = engine_for(&o.games);
+                shot::run(&o, e)
+            }
+            Err(m) => {
+                eprintln!("{}", m);
+                2
+            }
+        },
+        Some("check") => check(&args[1..]),
+        Some("compare") => shot::compare(&args[1..]),
+        Some("new") => scaffold::new_game(&args[1..]),
+        Some("help") | Some("--help") | Some("-h") | None => {
+            println!("{}", HELP);
+            0
+        }
+        Some(c) => {
+            eprintln!("rg: unknown command {}\n\n{}", c, HELP);
             2
         }
     };

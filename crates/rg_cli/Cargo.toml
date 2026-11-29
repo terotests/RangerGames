@@ -9,3 +9,18 @@ publish = false
 rg_engine = { path = "../rg_engine" }
 rg_core = { path = "../../.deps/Ranger3D/crates/rg_core" }
 rg_shader = { path = "../../.deps/Ranger3D/crates/rg_shader" }
+rg_gl = { path = "../../.deps/Ranger3D/crates/rg_gl", features = ["native"] }
+png = "0.17"
+jpeg-decoder = { version = "0.3", default-features = false }
+image-webp = "0.2"
+fontdue = "0.9"
+ttf-parser = "0.25"
+
+[[bin]]
+name = "rg_cli"
+path = "src/main.rs"
+
+# the same program under its short name (docs/cli.md)
+[[bin]]
+name = "rg"
+path = "src/main.rs"
