@@ -295,6 +295,18 @@ impl GameInfo {
     }
 }
 
+/// One headset eye kept for a multiview pass (`Engine::xr_eye_multiview`).
+pub struct XrEyeFrame {
+    pub units: (f32, f32),
+    pub tris: Vec<f32>,
+    pub panel: Option<Vec<[f32; 6]>>,
+    pub over: Vec<f32>,
+    pub gdraws: Vec<rg_shader::gpu::GDraw>,
+    pub genv: Vec<f32>,
+    pub menv: Vec<f32>,
+    pub cam: [f64; 3],
+}
+
 pub struct Engine {
     pub vfs: Vfs,
     pub input: Input,
@@ -1053,6 +1065,31 @@ impl Engine {
         self.xr_panel = self.xr.panel_clip(i);
         self.xr.pointer_tris(i, &mut self.xr_over);
         true
+    }
+
+    /// Draws headset eye `i` as `xr_eye` and keeps what a host needs to paint
+    /// both eyes in one multiview pass (rg_gl `render_eyes_multiview`); None
+    /// when the eye is not drawn or needs `render_eye` of its own (a draw
+    /// stream, out-of-focus objects, clouds, CPU-lit hooked meshes).
+    pub fn xr_eye_multiview(&mut self, i: usize) -> Option<XrEyeFrame> {
+        if !self.xr_eye(i) {
+            return None;
+        }
+        let s = &self.scene;
+        if self.xr_view.is_some() || !s.btris.is_empty() || !s.cloudv.is_empty() || !s.mtris.is_empty() || !s.mgpu.is_empty() {
+            return None;
+        }
+        let (uw, uh) = self.xr_eye_size(i);
+        Some(XrEyeFrame {
+            units: (uw as f32, uh as f32),
+            tris: s.tris.clone(),
+            panel: self.xr_panel.clone(),
+            over: self.xr_over.clone(),
+            gdraws: s.gdraws.clone(),
+            genv: s.genv.clone(),
+            menv: s.menv.clone(),
+            cam: s.gcam,
+        })
     }
 
     /// For an eye drawn from `xr_draw` into a rectangle of `pw` pixels wide:

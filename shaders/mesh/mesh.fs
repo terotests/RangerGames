@@ -8,7 +8,13 @@
 precision highp float;
 precision highp int;
 in vec3 v_p; in vec3 v_n; in vec3 v_col; in vec3 v_base; in vec3 v_amb; in vec3 v_sun; in vec2 v_uv; in vec3 v_dk;
+#ifdef RG_MV
+// both eyes in one pass: this view's eye, from gmesh.vs
+flat in vec3 v_eye;
+#define rg_eye v_eye
+#else
 uniform vec3 rg_eye;
+#endif
 // the water's time (rg.three scene { water: { time } }: the caustics and waves move by it), else 0
 uniform float rg_time;
 // the scene's water (rg.three scene { water }), rg_water 0 when there is none

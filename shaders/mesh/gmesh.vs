@@ -22,10 +22,37 @@ layout(location = 9) in vec3 rg_mt;
 layout(location = 10) in vec3 rg_n0;
 layout(location = 11) in vec3 rg_n1;
 layout(location = 12) in vec3 rg_n2;
-uniform vec4 xf;
 // shiny, env, depth bias, the water's surface (1); the picture's repeat
 uniform vec4 rg_mat;
 uniform vec2 rg_uvk;
+#ifdef RG_MV
+// both eyes in one pass (OVR_multiview2): what differs between them by the
+// view drawn; the objects are placed from the first eye, rg_offs[v] is
+// where eye v is from it
+uniform vec4 xfs[2];
+uniform vec3 rg_vrs[2], rg_vus[2], rg_vfs[2];
+uniform vec4 rg_projs[2], rg_depths[2], rg_fogs[2];
+uniform vec3 rg_fogcs[2];
+uniform vec4 rg_ls[80];
+uniform int rg_nls[2];
+uniform vec3 rg_eyes[2], rg_offs[2];
+#define RG_V int(gl_ViewID_OVR)
+#define xf xfs[RG_V]
+#define rg_vr rg_vrs[RG_V]
+#define rg_vu rg_vus[RG_V]
+#define rg_vf rg_vfs[RG_V]
+#define rg_proj rg_projs[RG_V]
+#define rg_depth rg_depths[RG_V]
+#define rg_fog rg_fogs[RG_V]
+#define rg_fogc rg_fogcs[RG_V]
+#define rg_nl rg_nls[RG_V]
+#define rg_eye rg_eyes[RG_V]
+#define RG_L(i) rg_ls[RG_V * 40 + (i)]
+#define RG_OFF rg_offs[RG_V]
+// the eye for mesh.fs (its rg_eye)
+flat out vec3 v_eye;
+#else
+uniform vec4 xf;
 // the view: right, up, forward; focal, centre x, y; depth's near and far ends
 uniform vec3 rg_vr, rg_vu, rg_vf;
 uniform vec4 rg_proj;   // focal, cx, cy, 0
@@ -37,15 +64,18 @@ uniform vec3 rg_fogc;
 // cone way, sky
 uniform vec4 rg_l[40];
 uniform int rg_nl;
-// the water (as mesh.fs has them)
 uniform vec3 rg_eye;
+#define RG_L(i) rg_l[i]
+#define RG_OFF vec3(0.0)
+#endif
+// the water (as mesh.fs has them)
 uniform float rg_time;
 uniform float rg_water, rg_surface, rg_scatter, rg_caustics, rg_cscale;
 uniform vec3 rg_wcolor, rg_absorb, rg_sun, rg_suncol, rg_sky;
 out vec3 v_p; out vec3 v_n; out vec3 v_col; out vec3 v_base; out vec3 v_amb; out vec3 v_sun; out vec2 v_uv; out vec3 v_dk;
 #include "lib/water.glsl"
 
-vec3 place(vec3 p) { return rg_m0 * p.x + rg_m1 * p.y + rg_m2 * p.z + rg_mt; }
+vec3 place(vec3 p) { return rg_m0 * p.x + rg_m1 * p.y + rg_m2 * p.z + (rg_mt - RG_OFF); }
 
 // what reaches the eye of colour c at q (relative to the eye) through the fog
 // or the water: c * k + add (scene3d.rs `fogged_at`)
@@ -86,7 +116,7 @@ void main() {
     float shiny = rg_mat.x, env = rg_mat.y;
     for (int i = 0; i < 8; i++) {
       if (i >= rg_nl) break;
-      vec4 l0 = rg_l[i * 5], l1 = rg_l[i * 5 + 1], l2 = rg_l[i * 5 + 2], l3 = rg_l[i * 5 + 3], l4 = rg_l[i * 5 + 4];
+      vec4 l0 = RG_L(i * 5), l1 = RG_L(i * 5 + 1), l2 = RG_L(i * 5 + 2), l3 = RG_L(i * 5 + 3), l4 = RG_L(i * 5 + 4);
       int kind = int(l0.w + 0.5);
       float kk = 0.0;
       vec3 to = vec3(0.0);
@@ -133,6 +163,9 @@ void main() {
     sunl *= lit;
   }
   v_p = q + rg_eye;
+#ifdef RG_MV
+  v_eye = rg_eye;
+#endif
   v_n = n;
   v_base = base;
   v_amb = rest;

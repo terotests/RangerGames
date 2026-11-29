@@ -778,6 +778,8 @@ fn lod_forms(o: &mut Obj, a: &Json, shape: &str, size: &[f64], parts: &mut [Opti
 
 struct Obj {
     id: String,
+    /// for the host: the same object in both eyes' `gdraws` (multiview)
+    uid: u64,
     mesh: Mesh,
     /// shape "label": a name at `pos`, always facing the viewer and the same
     /// size on the screen (a planet's or a landmark's name; in VR each eye
@@ -1557,6 +1559,8 @@ pub struct Scene {
     /// the CPU does the other faces (shaders/mesh/gmesh.vs), with the same
     /// depth, so they and `tris` hide each other right. Drawn before `tris`.
     pub gdraws: Vec<GDraw>,
+    /// the eye `gdraws` are placed from (their matrices' places are relative to it)
+    pub gcam: [f64; 3],
     /// GPU meshes by their corners' hash: objects of one shape (a school's
     /// fish) share one, so that the host draws them as one instanced draw
     gshare: std::cell::RefCell<std::collections::HashMap<u64, std::rc::Weak<GMesh>>>,
@@ -1755,6 +1759,7 @@ impl Scene {
             menv: Vec::new(),
             gpu_ok: false,
             gdraws: Vec::new(),
+            gcam: [0.0; 3],
             gshare: Default::default(),
             genv: Vec::new(),
             ptris: Vec::new(),
@@ -1887,6 +1892,7 @@ impl Scene {
                 let hf = shape == "heightfield";
                 let o = Obj {
                     id: id.clone(),
+                    uid: next_gen(),
                     label,
                     mesh: obj_mesh(a, &shape, &size, None),
                     hf: if hf { Some(size.clone()) } else { None },
@@ -3362,6 +3368,7 @@ impl Scene {
                     m[9 + k] = t[k] as f32;
                 }
                 gdraws.push(GDraw {
+                    obj: o.uid,
                     mesh: self.gpu_mesh(o, hook, lin),
                     m,
                     n,
@@ -3935,6 +3942,7 @@ impl Scene {
         self.menv = if mtris.is_empty() && gdraws.is_empty() && self.mgpu.is_empty() { Vec::new() } else { self.mesh_env(cam) };
         self.genv = if gdraws.is_empty() { Vec::new() } else { self.gpu_env(cam, r, u, f, focal, cx, cy, dn, df) };
         self.gdraws = gdraws;
+        self.gcam = cam;
         self.mtris = mtris;
         self.mbatches = mbatches;
     }

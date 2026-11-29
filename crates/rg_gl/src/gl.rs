@@ -11,6 +11,7 @@ pub const ARRAY_BUFFER: u32 = 0x8892;
 pub const ELEMENT_ARRAY_BUFFER: u32 = 0x8893;
 pub const STREAM_DRAW: u32 = 0x88E0;
 pub const DYNAMIC_DRAW: u32 = 0x88E8;
+pub const TEXTURE_2D_ARRAY: u32 = 0x8C1A;
 pub const STATIC_DRAW: u32 = 0x88E4;
 pub const FLOAT: u32 = 0x1406;
 pub const UNSIGNED_BYTE: u32 = 0x1401;
@@ -144,6 +145,7 @@ mod sys {
         pub fn glTexImage3D(t: u32, level: i32, ifmt: i32, w: i32, h: i32, d: i32, border: i32, fmt: u32, ty: u32, px: *const u8);
         pub fn glGenerateMipmap(t: u32);
         pub fn glDrawBuffers(n: i32, bufs: *const u32);
+        pub fn glTexStorage3D(t: u32, levels: i32, ifmt: u32, w: i32, h: i32, d: i32);
     }
     #[link(name = "EGL")]
     extern "C" {
@@ -338,6 +340,49 @@ mod api {
             Some((core::mem::transmute::<*const core::ffi::c_void, FbTexMs>(a), core::mem::transmute::<*const core::ffi::c_void, RbStoreMs>(b)))
         }
     }
+    // OVR_multiview2 (Quest): one pass draws into both layers of a texture
+    // array, a vertex shader running once per layer with gl_ViewID_OVR;
+    // with OVR_multiview_multisampled_render_to_texture also with several
+    // samples a pixel in the tile memory, as framebuffer_texture_ms.
+    type FbMv = unsafe extern "C" fn(u32, u32, u32, i32, i32, i32);
+    type FbMvMs = unsafe extern "C" fn(u32, u32, u32, i32, i32, i32, i32);
+    /// layers `base`… `base + n - 1` of texture array `tex` as the bound
+    /// framebuffer's `attach` (COLOR_ATTACHMENT0, DEPTH_STENCIL_ATTACHMENT),
+    /// drawn with `samples` a pixel (0: one); false without the extension
+    pub fn framebuffer_multiview(attach: u32, tex: u32, samples: i32, base: i32, n: i32) -> bool {
+        unsafe {
+            if samples > 1 {
+                if !has_extension("GL_OVR_multiview_multisampled_render_to_texture") {
+                    return false;
+                }
+                let f = eglGetProcAddress(b"glFramebufferTextureMultisampleMultiviewOVR\0".as_ptr());
+                if f.is_null() {
+                    return false;
+                }
+                core::mem::transmute::<*const core::ffi::c_void, FbMvMs>(f)(super::FRAMEBUFFER, attach, tex, 0, samples, base, n);
+            } else {
+                if !has_extension("GL_OVR_multiview2") {
+                    return false;
+                }
+                let f = eglGetProcAddress(b"glFramebufferTextureMultiviewOVR\0".as_ptr());
+                if f.is_null() {
+                    return false;
+                }
+                core::mem::transmute::<*const core::ffi::c_void, FbMv>(f)(super::FRAMEBUFFER, attach, tex, 0, base, n);
+            }
+        }
+        true
+    }
+    /// a texture array of `layers` layers w × h of `ifmt` (RGBA8, DEPTH24_STENCIL8), no mipmaps
+    pub fn create_texture_array(w: i32, h: i32, layers: i32, ifmt: u32) -> u32 {
+        let mut t = 0;
+        unsafe {
+            glGenTextures(1, &mut t);
+            glBindTexture(super::TEXTURE_2D_ARRAY, t);
+            glTexStorage3D(super::TEXTURE_2D_ARRAY, 1, ifmt, w, h, layers);
+        }
+        t
+    }
     /// whether the GL context has the extension `name` (e.g. "GL_EXT_sRGB_write_control")
     pub fn has_extension(name: &str) -> bool {
         unsafe {
@@ -469,6 +514,8 @@ mod sys {
         pub fn create_framebuffer() -> u32;
         pub fn delete_framebuffer(f: u32);
         pub fn framebuffer_texture(tex: u32);
+        pub fn framebuffer_multiview(attach: u32, tex: u32, samples: i32, base: i32, n: i32) -> u32;
+        pub fn create_texture_array(w: i32, h: i32, layers: i32, ifmt: u32) -> u32;
         pub fn create_depth_stencil(w: i32, h: i32) -> u32;
         pub fn delete_renderbuffer(r: u32);
         pub fn framebuffer_ok() -> u32;
@@ -554,6 +601,8 @@ mod api {
     pub fn create_framebuffer() -> u32 { unsafe { sys::create_framebuffer() } }
     pub fn delete_framebuffer(f: u32) { unsafe { sys::delete_framebuffer(f) } }
     pub fn framebuffer_texture(tex: u32) { unsafe { sys::framebuffer_texture(tex) } }
+    pub fn framebuffer_multiview(attach: u32, tex: u32, samples: i32, base: i32, n: i32) -> bool { unsafe { sys::framebuffer_multiview(attach, tex, samples, base, n) != 0 } }
+    pub fn create_texture_array(w: i32, h: i32, layers: i32, ifmt: u32) -> u32 { unsafe { sys::create_texture_array(w, h, layers, ifmt) } }
     pub fn create_depth_stencil(w: i32, h: i32) -> u32 { unsafe { sys::create_depth_stencil(w, h) } }
     pub fn delete_renderbuffer(r: u32) { unsafe { sys::delete_renderbuffer(r) } }
     pub fn framebuffer_ok() -> bool { unsafe { sys::framebuffer_ok() != 0 } }
@@ -633,6 +682,8 @@ mod api {
     pub fn create_framebuffer() -> u32 { 1 }
     pub fn delete_framebuffer(f: u32) {}
     pub fn framebuffer_texture(tex: u32) {}
+    pub fn framebuffer_multiview(attach: u32, tex: u32, samples: i32, base: i32, n: i32) -> bool { false }
+    pub fn create_texture_array(w: i32, h: i32, layers: i32, ifmt: u32) -> u32 { 1 }
     pub fn create_depth_stencil(w: i32, h: i32) -> u32 { 1 }
     pub fn delete_renderbuffer(r: u32) {}
     pub fn attach_depth_stencil(r: u32) {}
