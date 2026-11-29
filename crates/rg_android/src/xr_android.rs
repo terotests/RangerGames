@@ -378,7 +378,21 @@ mod quest {
             };
             self.last = Some(t);
             let _ = self.session.sync_actions(&[(&self.act.set).into()]);
-            let (_, views) = self.session.locate_views(VIEW, t, &self.space).map_err(err("views"))?;
+            let (vflags, views) = self.session.locate_views(VIEW, t, &self.space).map_err(err("views"))?;
+            // no tracking for this frame (the headset just put on, the room not found
+            // yet): the views' turns are not unit quaternions, and the runtime refuses a
+            // frame that carries them ("the supplied pose was invalid"), which ended
+            // the VR view. Such a frame shows nothing and the game waits for the next.
+            let turned = |v: &xr::View| {
+                let q = v.pose.orientation;
+                let n = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+                let p = v.pose.position;
+                n.is_finite() && (n - 1.0).abs() < 0.01 && p.x.is_finite() && p.y.is_finite() && p.z.is_finite()
+            };
+            if !vflags.contains(xr::ViewStateFlags::ORIENTATION_VALID) || !views.iter().all(turned) {
+                self.stream.end(t, self.blend, &[]).map_err(err("end frame"))?;
+                return Ok(0);
+            }
             let head = self.head.locate(&self.space, t).map(|l| pose_json(&l)).unwrap_or_else(|_| "null".into());
             let vs: Vec<String> = views
                 .iter()
