@@ -104,6 +104,12 @@ mod quest {
         last: Option<xr::Time>,
     }
 
+    /// a unit quaternion with finite parts (what xrEndFrame takes as a pose)
+    fn quat_ok(q: xr::Quaternionf) -> bool {
+        let n = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+        n.is_finite() && (n - 1.0).abs() < 0.01
+    }
+
     fn err<E: std::fmt::Display>(what: &str) -> impl FnOnce(E) -> String + '_ {
         move |e| format!("{}: {}", what, e)
     }
@@ -378,7 +384,17 @@ mod quest {
             };
             self.last = Some(t);
             let _ = self.session.sync_actions(&[(&self.act.set).into()]);
-            let (_, views) = self.session.locate_views(VIEW, t, &self.space).map_err(err("views"))?;
+            let (vflags, views) = self.session.locate_views(VIEW, t, &self.space).map_err(err("views"))?;
+            // the headset lost its tracking (taken off, covered, the Guardian
+            // reset): the eyes' orientation is then not valid, often all zeros,
+            // and a layer made with it makes xrEndFrame fail with
+            // XR_ERROR_POSE_INVALID, which ended the VR activity (Tero
+            // 2026-11-29: VR dropped out entering the tower). Such a frame
+            // shows nothing and the game waits until the tracking is back
+            if !vflags.contains(xr::ViewStateFlags::ORIENTATION_VALID) || views.iter().any(|v| !quat_ok(v.pose.orientation)) {
+                self.stream.end(t, self.blend, &[]).map_err(err("end frame"))?;
+                return Ok(1);
+            }
             let head = self.head.locate(&self.space, t).map(|l| pose_json(&l)).unwrap_or_else(|_| "null".into());
             let vs: Vec<String> = views
                 .iter()
