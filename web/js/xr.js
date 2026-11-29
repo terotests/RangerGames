@@ -48,7 +48,11 @@
       var ready = gl.makeXRCompatible ? gl.makeXRCompatible() : Promise.resolve();
       return ready.then(function () {
         self.layer = new global.XRWebGLLayer(s, gl, { antialias: true, depth: true, stencil: false, alpha: false });
+        // fewer pixels towards the edges of the eyes (the Quest browser): medium, as the app
+        if ("fixedFoveation" in self.layer) self.layer.fixedFoveation = 0.5;
         s.updateRenderState({ baseLayer: self.layer });
+        // 72 Hz where the headset lets the page choose (the app's rate)
+        if (s.updateTargetFrameRate && s.supportedFrameRates && Array.prototype.indexOf.call(s.supportedFrameRates, 72) >= 0) s.updateTargetFrameRate(72).catch(function () { });
         return s.requestReferenceSpace("local-floor").catch(function () { return s.requestReferenceSpace("local"); });
       }).then(function (ref) {
         self.ref = ref;
