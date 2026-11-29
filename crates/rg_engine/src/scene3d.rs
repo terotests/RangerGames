@@ -1649,6 +1649,19 @@ fn spark_shape(vh: V3, vt: Option<V3>, size: f64, focal: f64, w: f64, h: f64, ne
     Some(([[x - px, y - px], [x + px, y - px], [x + px, y + px], [x - px, y + px]], [1.0; 4], bright))
 }
 
+/// How much of a streaked spark at `v` (eye space) is left when the eye is
+/// close to it: a streak longer than half its distance from the eye is a line
+/// across the whole view (and in VR at a different place in each eye), so it
+/// fades out from a quarter and is gone at a half. 1 without a streak.
+fn streak_near(v: V3, vel: V3, streak: f64) -> f64 {
+    if streak <= 0.0 {
+        return 1.0;
+    }
+    let len = dot(vel, vel).sqrt() * streak;
+    let dist = dot(v, v).sqrt();
+    (2.0 - 4.0 * len / dist.max(1e-9)).clamp(0.0, 1.0)
+}
+
 /// A burst particle's colour bucket: 5 bits a channel (the painter draws one
 /// path a bucket).
 fn burst_key(c: V3) -> u32 {
@@ -2500,12 +2513,16 @@ impl Scene {
                         return;
                     }
                     let vt = if streak > 0.0 { Some(to_view(sub(wp, mul(lv, streak)))) } else { None };
+                    let near_k = streak_near(v, lv, streak);
+                    if near_k <= 0.0 {
+                        return;
+                    }
                     let (pts, wts, k) = match spark_shape(v, vt, size, focal, w, h, near, max_px) {
                         Some(s) => s,
                         None => return,
                     };
                     // one colour a path: a streak's fading tail as half its light
-                    let k = if wts[2] < 0.5 { k * 0.6 } else { k };
+                    let k = if wts[2] < 0.5 { k * 0.6 } else { k } * near_k;
                     let rgb = mul(self.fogged_at(c, wp), k);
                     let key = burst_key(rgb);
                     let k = match buckets.iter().position(|e| e.0 == key) {
@@ -3116,12 +3133,16 @@ impl Scene {
                         return;
                     }
                     let vt = if streak > 0.0 { Some(to_view(sub(wp, mul(lv, streak)))) } else { None };
+                    let near_k = streak_near(v, lv, streak);
+                    if near_k <= 0.0 {
+                        return;
+                    }
                     let (pts, wts, k) = match spark_shape(v, vt, size, focal, cx * 2.0, cy * 2.0, near, max_px) {
                         Some(s) => s,
                         None => return,
                     };
                     let dz = (d(v[2]) + 2.0) as f32;
-                    let rgb = mul(self.fogged_at(c, wp), o.opacity * k);
+                    let rgb = mul(self.fogged_at(c, wp), o.opacity * k * near_k);
                     for &i in [0usize, 1, 2, 0, 2, 3].iter() {
                         let (p, m) = (pts[i], wts[i]);
                         sparks.extend_from_slice(&[p[0] as f32, p[1] as f32, dz, (rgb[0] * m) as f32, (rgb[1] * m) as f32, (rgb[2] * m) as f32]);
@@ -3917,6 +3938,16 @@ mod mesh_tests {
             "texture": "img/pic.png" {} }}"##, extra)));
         sc.gl = true;
         sc
+    }
+
+    #[test]
+    fn a_streak_close_to_the_eye_is_not_drawn() {
+        // 10 long: whole from 40 away, gone within 20
+        assert_eq!(streak_near([0.0, 0.0, 100.0], [10.0, 0.0, 0.0], 1.0), 1.0);
+        assert_eq!(streak_near([0.0, 0.0, 40.0], [10.0, 0.0, 0.0], 1.0), 1.0);
+        assert!((streak_near([0.0, 0.0, 30.0], [10.0, 0.0, 0.0], 1.0) - 2.0 / 3.0).abs() < 1e-9);
+        assert_eq!(streak_near([0.0, 0.0, 20.0], [10.0, 0.0, 0.0], 1.0), 0.0);
+        assert_eq!(streak_near([0.0, 0.0, 1.0], [10.0, 0.0, 0.0], 0.0), 1.0);
     }
 
     #[test]
