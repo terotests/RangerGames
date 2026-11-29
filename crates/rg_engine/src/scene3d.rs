@@ -142,6 +142,11 @@ use std::rc::Rc;
 
 type V3 = [f64; 3];
 
+/// Meshes up to this many numbers (about 1 000 triangles) are looked for
+/// among the others (`shared_gmesh`): a big one is seldom repeated, and an
+/// animated sea, made anew each frame, would pay for hashing it each time.
+const SHARE_MAX: usize = 48 * 1024;
+
 /// The depth range `dn`…`df` in powers of two (dn rounded down, df up),
 /// keeping the last frame's `prev` while it still holds the range and is
 /// at most 4 times wider at either end: a range fitted anew each frame
@@ -3032,6 +3037,9 @@ impl Scene {
     /// A GPU mesh of these corners: the one another object already has, else new.
     fn shared_gmesh(&self, data: Vec<f32>) -> Rc<GMesh> {
         use std::hash::{Hash, Hasher};
+        if data.len() > SHARE_MAX {
+            return Rc::new(GMesh { id: next_gen(), data });
+        }
         let mut h = std::collections::hash_map::DefaultHasher::new();
         data.len().hash(&mut h);
         for x in data.iter() {
