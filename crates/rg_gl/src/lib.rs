@@ -1103,6 +1103,7 @@ impl Renderer {
         // the out-of-focus objects' pictures, before the frame's framebuffer is taken
         if has_tris {
             let mut err = String::new();
+            self.calls += self.meshes.shadow_pass();
             self.calls += self.blur.prepare(self.tris_prog, self.tris_xf, xf, v.width, v.height, &mut err);
             self.calls += self.clouds.prepare(xf, v.width, v.height, &mut err);
             if !err.is_empty() {
@@ -1422,6 +1423,7 @@ impl Renderer {
         let xf = [2.0 / units.0.max(1e-3), -2.0 / units.1.max(1e-3), -1.0, 1.0];
         if !painted {
             let mut err = String::new();
+            self.calls += self.meshes.shadow_pass();
             self.calls += self.blur.prepare(self.tris_prog, self.tris_xf, xf, rect[2], rect[3], &mut err);
             self.calls += self.clouds.prepare(xf, rect[2], rect[3], &mut err);
             if !err.is_empty() {
@@ -1573,6 +1575,7 @@ impl Renderer {
         self.panel_setup();
         self.calls = 0;
         let xf = [0, 1].map(|i| &eyes[i]).map(|e| [2.0 / e.units.0.max(1e-3), -2.0 / e.units.1.max(1e-3), -1.0, 1.0]);
+        self.calls += self.meshes.shadow_pass_of(eyes[0].gdraws, eyes[0].genv);
         gl::bind_framebuffer(fbo);
         gl::viewport(rect[0], rect[1], rect[2], rect[3]);
         gl::enable(gl::SCISSOR_TEST);

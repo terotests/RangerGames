@@ -23,8 +23,9 @@ use std::rc::Rc;
 pub const GSTRIDE: usize = 16;
 
 /// Floats of [`GDraw::env`]-like frame data (`genv`), see `gmesh.vs`; [21]
-/// is where GPU particles go in the scene's triangles (a corner).
-pub const GHEAD: usize = 24;
+/// is where GPU particles go in the scene's triangles (a corner); [24..36]
+/// the shadow map (scene3d.rs `gpu_env`, 0s without one).
+pub const GHEAD: usize = 36;
 /// Floats a light in `genv` after the head.
 pub const GLIGHT: usize = 20;
 /// The lights the vertex shader takes (a scene with more is drawn on the CPU).

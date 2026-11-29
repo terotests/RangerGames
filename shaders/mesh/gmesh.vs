@@ -34,6 +34,13 @@ out vec3 v_p; out vec3 v_n; out vec3 v_col; out vec3 v_base; out vec3 v_amb; out
 // for a normal map (mesh.fs): the sun's and lamps' light before n . l (through
 // the fog) and the way it mostly comes from (weighted by brightness)
 out vec3 v_lc; out vec3 v_ld;
+#ifdef RG_SHADOW
+// the sun's shadow (lib/shadow.glsl): the corner on the map (0..1), what the
+// shadowing sun gives its colour (lit, through the fog; taken off in shadow)
+// and its share of v_dk
+#include "lib/shadow.glsl"
+out vec3 v_sc; out vec3 v_shc; out vec3 v_shd;
+#endif
 #include "lib/water.glsl"
 
 vec3 place(vec3 p) { return rg_m0 * p.x + rg_m1 * p.y + rg_m2 * p.z + (rg_mt - RG_OFF); }
@@ -53,6 +60,8 @@ void main() {
   // (the sun's and lamps' light before n . l, and their ways weighted by it)
   vec3 sc = vec3(0.0), sd = vec3(0.0), lcl = vec3(0.0), ld = vec3(0.0);
   float net = 1.0;
+  // (the shadowing sun's light and glint)
+  vec3 shl = vec3(0.0), shg = vec3(0.0);
   v_lc = vec3(0.0);
   v_ld = vec3(0.0, 1.0, 0.0);
   if (a_su.y > 0.5) {
@@ -94,11 +103,17 @@ void main() {
         ld += to * dot(lk, vec3(0.3, 0.59, 0.11));
       }
       if (kind == 1) sunl += lc * kk; else if (kind != 3) rest += lc * kk;
+#ifdef RG_SHADOW
+      if (float(i) == rg_shd.z) shl = lc * kk;
+#endif
       if (shiny > 0.0 && (kind == 1 || kind == 2) && kk > 0.0) {
         vec3 h = normalize(to + e);
         float s = max(dot(n, h), 0.0);
         float s2 = s * s, s4 = s2 * s2, s8 = s4 * s4;
         glint += l1.rgb * (s8 * s8 * s8 * shiny * min(l1.w, 1.5));
+#ifdef RG_SHADOW
+        if (float(i) == rg_shd.z) shg = l1.rgb * (s8 * s8 * s8 * shiny * min(l1.w, 1.5));
+#endif
       }
       if (kind == 3 && env > 0.0) {
         // the mirrored surroundings (`env_light`)
@@ -114,6 +129,10 @@ void main() {
     v_col = (base * light + glint * lit) * k + fadd;
     v_lc = (lcl + sc * net * lit) * k;
     v_ld = ld + sd * net * lit;
+#ifdef RG_SHADOW
+    v_shc = (base * shl * net + shg) * lit * k;
+    v_shd = shl * net * lit * k;
+#endif
     // the water's surface seen from below (scene3d.rs `Water::surface_color`)
     if (rg_mat.w > 0.5) {
       v_col = water_surface(n, normalize(lq), P) * k + fadd;
@@ -121,6 +140,14 @@ void main() {
     }
     sunl *= lit;
   }
+#ifdef RG_SHADOW
+  if (a_su.y > 0.5 || rg_mat.w > 0.5) {
+    v_shc = vec3(0.0);
+    v_shd = vec3(0.0);
+  }
+  vec3 sn = rg_shadow_ndc(q + RG_OFF);
+  v_sc = vec3(sn.xy * 0.5 + 0.5, sn.z * 0.5 + 0.5 - rg_shd.y);
+#endif
   v_p = q + rg_eye;
 #ifdef RG_MV
   v_eye = rg_eye;

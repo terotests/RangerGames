@@ -133,6 +133,13 @@
         e.framebufferTextureMultiviewOVR(gl.FRAMEBUFFER, attach, self.get(t), 0, base, n);
         return 1;
       },
+      create_shadow_map: function (size) {
+        var gl = g(), t = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, size, size);
+        return self.put(t);
+      },
+      framebuffer_depth: function (t) { var gl = g(); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, self.get(t), 0); },
       create_texture_array: function (w, h, layers, fmt) {
         var gl = g(), t = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);

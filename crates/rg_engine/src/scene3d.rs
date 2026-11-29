@@ -8,6 +8,12 @@
 //! ```text
 //! rg.three("scene",  { background: "#87ceeb" | ["#top", "#bottom"], fog: [near, far], fogColor,
 //!                      ground: { y, color } })            // an endless floor at height y
+//!                      shadows: true | { size, res, depth, bias } | false
+//!                                     // the strongest sun casts shadows of the meshes drawn on the
+//!                                     // GPU onto them (`gdraws`; a GL host): a square `size` units
+//!                                     // across round the camera (30), its picture res pixels
+//!                                     // square (1024), depth units deep (80), bias in shadow map
+//!                                     // depth (0.002); elsewhere none
 //!                      water: { surface, color, absorb: [r, g, b], scatter, caustics, causticScale, time }
 //!                                     // under water (see `Water`): light and distance take each
 //!                                     // colour away at its own rate (red first), sunlight
@@ -1508,6 +1514,12 @@ pub struct Scene {
     sky: Option<(V3, V3)>,
     fog: Option<(f64, f64)>,
     fog_color: V3,
+    /// `shadows`: size, res, depth, bias (None: none)
+    shadow: Option<[f64; 4]>,
+    /// the shadow map's frame: its number and middle (the world), the same for both eyes
+    shadow_at: (u64, V3),
+    /// which VR eye `render_eye` draws (the first sets the frame's shadow map)
+    pub eye_no: usize,
     ground: Option<(f64, V3)>,
     cam: V3,
     look: V3,
@@ -1782,6 +1794,9 @@ impl Scene {
             lights: Vec::new(),
             sky: None,
             fog: None,
+            shadow: None,
+            shadow_at: (0, [0.0; 3]),
+            eye_no: 0,
             fog_color: [1.0, 1.0, 1.0],
             ground: None,
             cam: [0.0, 4.0, 8.0],
@@ -1867,6 +1882,19 @@ impl Scene {
                     }
                 } else if let Json::Num(n) = fog {
                     self.fog = if n > 0.0 { Some((n * 0.3, n)) } else { None };
+                }
+                match a.get("shadows") {
+                    Json::Bool(true) => self.shadow = Some([30.0, 1024.0, 80.0, 0.002]),
+                    Json::Bool(false) => self.shadow = None,
+                    sh @ Json::Obj(_) => {
+                        self.shadow = Some([
+                            sh.get("size").as_num(30.0).max(0.1),
+                            sh.get("res").as_num(1024.0).clamp(64.0, 4096.0).round(),
+                            sh.get("depth").as_num(80.0).max(0.1),
+                            sh.get("bias").as_num(0.002).max(0.0),
+                        ])
+                    }
+                    _ => {}
                 }
                 if !a.get("fogColor").is_null() {
                     self.fog_color = color(&a.get("fogColor"), [1.0; 3]);
@@ -2982,6 +3010,12 @@ impl Scene {
         self.eye = None;
     }
 
+    /// The light that casts shadows: the strongest directional one among the
+    /// GPU's (its index, the way to it).
+    fn shadow_light(&self) -> Option<(usize, V3)> {
+        self.lights.iter().take(GLIGHTS).enumerate().filter(|(_, l)| l.kind == "directional" && l.intensity > 0.0).max_by(|a, b| a.1.intensity.partial_cmp(&b.1.intensity).unwrap_or(std::cmp::Ordering::Equal)).map(|(i, l)| (i, norm(l.pos)))
+    }
+
     /// The frames' time (seconds): GPU particles whose time the game does not set.
     pub fn advance(&mut self, dt: f64) {
         for o in self.objs.iter_mut() {
@@ -3157,6 +3191,14 @@ impl Scene {
         v.extend_from_slice(&self.fog_color);
         let nl = self.lights.len().min(GLIGHTS);
         v.push(nl as f64);
+        // [21] where particles go (set later); [24..36] the shadow map: res, half
+        // size, half depth, middle (from the eye), the way to the sun, its number,
+        // bias, the light's index
+        v.resize(24, 0.0);
+        if let (Some(sh), Some((i, l))) = (self.shadow, self.shadow_light()) {
+            let c = sub(self.shadow_at.1, cam);
+            v.extend_from_slice(&[sh[1], sh[0] * 0.5, sh[2] * 0.5, c[0], c[1], c[2], l[0], l[1], l[2], (self.shadow_at.0 % (1 << 24)) as f64, sh[3], i as f64]);
+        }
         v.resize(GHEAD, 0.0);
         for l in self.lights.iter().take(nl) {
             let (kind, pos) = match l.kind.as_str() {
@@ -3210,6 +3252,22 @@ impl Scene {
             tris.extend_from_slice(&[x as f32, y as f32, d as f32, c[0] as f32, c[1] as f32, c[2] as f32]);
         };
         let (cam, r, u, f, focal, cx, cy) = self.view_basis(w, h);
+        // the shadow map's middle: a little ahead of the camera, on the map's
+        // pixels (no shimmer as the camera moves); the same for the second eye
+        if let (Some(sh), true) = (self.shadow, self.eye.is_none() || self.eye_no == 0) {
+            let c = add(self.cam, mul(f, sh[0] * 0.3));
+            let c = match self.shadow_light() {
+                Some((_, l)) => {
+                    let (x, y) = shadow_basis(l);
+                    let px = sh[0] / sh[1];
+                    let (a, b, z) = (dot(c, x), dot(c, y), dot(c, l));
+                    let (a, b) = ((a / px).round() * px, (b / px).round() * px);
+                    add(add(mul(x, a), mul(y, b)), mul(l, z))
+                }
+                None => c,
+            };
+            self.shadow_at = (self.shadow_at.0 + 1, c);
+        }
         self.fog_eye.set(cam);
         if let (Some(wt), true) = (self.water, with_sky) {
             // under water the background is the water itself, by the way each
@@ -4077,6 +4135,13 @@ impl Scene {
     }
 }
 
+/// The shadow map's x and y ways for the way to the sun `l` (lib/shadow.glsl `rg_shadow_basis`).
+fn shadow_basis(l: V3) -> (V3, V3) {
+    let a = if l[1].abs() < 0.99 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+    let x = norm(cross(a, l));
+    (x, cross(l, x))
+}
+
 /// An object's own point in the world (three.js's XYZ order, then the world
 /// turn wy), as the corners of its mesh go.
 fn turned(o: &Obj, v: V3) -> V3 {
@@ -4326,6 +4391,41 @@ mod mesh_tests {
             assert!(c[3] > 0.0, "{:?}", c);
             assert!(c[5].abs() < 1e-4 && c[4].abs() <= 5.001 && c[6] < 0.5, "{:?}", c);
         }
+    }
+
+    #[test]
+    fn shadows_put_the_suns_map_in_genv_the_same_for_both_eyes() {
+        let mut sc = Scene::new();
+        sc.command("camera", &rg_core::json::parse(r#"{ "x": 1e6, "y": 2, "z": 10, "lookAt": [1e6, 0, 0] }"#));
+        sc.command("light", &rg_core::json::parse(r#"{ "id": "amb", "type": "ambient", "intensity": 0.4 }"#));
+        sc.command("light", &rg_core::json::parse(r#"{ "id": "dim", "type": "directional", "x": 1, "y": 1, "z": 0, "intensity": 0.2 }"#));
+        sc.command("light", &rg_core::json::parse(r#"{ "id": "sun", "type": "directional", "x": 0, "y": 3, "z": 4, "intensity": 0.9 }"#));
+        sc.command("add", &rg_core::json::parse(r##"{ "id": "b", "shape": "box", "size": [1, 1, 1], "x": 1e6 }"##));
+        sc.gl = true;
+        sc.mesh_ok = true;
+        sc.gpu_ok = true;
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        assert!(sc.genv[24] == 0.0, "no shadows unless asked");
+        sc.command("scene", &rg_core::json::parse(r#"{ "shadows": { "size": 20, "res": 512 } }"#));
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        let g = sc.genv.clone();
+        assert_eq!((g[24], g[25], g[26]), (512.0, 10.0, 40.0));
+        // the strongest sun, its way; its index among the lights
+        assert!((g[30] - 0.0).abs() < 1e-6 && (g[31] - 0.6).abs() < 1e-6 && (g[32] - 0.8).abs() < 1e-6, "{:?}", &g[24..36]);
+        assert_eq!(g[35] as usize, sc.lights.iter().position(|l| l.intensity == 0.9).unwrap());
+        // the middle a little ahead of the camera, from the eye (small far from the origin)
+        assert!(g[27].abs() < 1.0 && g[29] < 0.0 && g[29] > -10.0, "{:?}", &g[27..30]);
+        // the next frame is another map; the second VR eye shares the first's
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        assert_eq!(sc.genv[33], g[33] + 1.0);
+        let stamp = sc.shadow_at.0;
+        sc.eye_no = 1;
+        sc.render_eye(crate::xr::Eye { pos: [1e6, 2.0, 10.0], r: [1.0, 0.0, 0.0], u: [0.0, 1.0, 0.0], f: [0.0, 0.0, -1.0], tan: [1.0, 1.0, 1.0, 1.0] });
+        assert_eq!(sc.shadow_at.0, stamp);
+        sc.command("scene", &rg_core::json::parse(r#"{ "shadows": false }"#));
+        sc.eye_no = 0;
+        sc.render(&mut DrawStream::new(), 400.0, 400.0);
+        assert_eq!(sc.genv[24], 0.0);
     }
 
     #[test]

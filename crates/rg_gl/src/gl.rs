@@ -12,6 +12,13 @@ pub const ELEMENT_ARRAY_BUFFER: u32 = 0x8893;
 pub const STREAM_DRAW: u32 = 0x88E0;
 pub const DYNAMIC_DRAW: u32 = 0x88E8;
 pub const TEXTURE_2D_ARRAY: u32 = 0x8C1A;
+pub const TEXTURE2: u32 = 0x84C2;
+pub const DEPTH_COMPONENT24: u32 = 0x81A6;
+pub const DEPTH_ATTACHMENT: u32 = 0x8D00;
+pub const TEXTURE_COMPARE_MODE: u32 = 0x884C;
+pub const TEXTURE_COMPARE_FUNC: u32 = 0x884D;
+pub const COMPARE_REF_TO_TEXTURE: i32 = 0x884E;
+pub const FRONT_FACE: u32 = 0x0B46;
 pub const STATIC_DRAW: u32 = 0x88E4;
 pub const FLOAT: u32 = 0x1406;
 pub const UNSIGNED_BYTE: u32 = 0x1401;
@@ -147,6 +154,7 @@ mod sys {
         pub fn glGenerateMipmap(t: u32);
         pub fn glDrawBuffers(n: i32, bufs: *const u32);
         pub fn glTexStorage3D(t: u32, levels: i32, ifmt: u32, w: i32, h: i32, d: i32);
+        pub fn glTexStorage2D(t: u32, levels: i32, ifmt: u32, w: i32, h: i32);
     }
     #[link(name = "EGL")]
     extern "C" {
@@ -374,6 +382,20 @@ mod api {
         }
         true
     }
+    /// a size × size depth texture for a shadow map (24 bits, compared when
+    /// sampled: sampler2DShadow, linear: 2 × 2 taps blended), bound
+    pub fn create_shadow_map(size: i32) -> u32 {
+        let mut t = 0;
+        unsafe {
+            glGenTextures(1, &mut t);
+            glBindTexture(super::TEXTURE_2D, t);
+            glTexStorage2D(super::TEXTURE_2D, 1, super::DEPTH_COMPONENT24, size, size);
+        }
+        super::shadow_params();
+        t
+    }
+    /// the bound framebuffer's depth: the texture's level 0
+    pub fn framebuffer_depth(tex: u32) { unsafe { glFramebufferTexture2D(super::FRAMEBUFFER, super::DEPTH_ATTACHMENT, super::TEXTURE_2D, tex, 0) } }
     /// a texture array of `layers` layers w × h of `ifmt` (RGBA8, DEPTH24_STENCIL8), no mipmaps
     pub fn create_texture_array(w: i32, h: i32, layers: i32, ifmt: u32) -> u32 {
         let mut t = 0;
@@ -517,6 +539,8 @@ mod sys {
         pub fn framebuffer_texture(tex: u32);
         pub fn framebuffer_multiview(attach: u32, tex: u32, samples: i32, base: i32, n: i32) -> u32;
         pub fn create_texture_array(w: i32, h: i32, layers: i32, ifmt: u32) -> u32;
+        pub fn create_shadow_map(size: i32) -> u32;
+        pub fn framebuffer_depth(tex: u32);
         pub fn create_depth_stencil(w: i32, h: i32) -> u32;
         pub fn delete_renderbuffer(r: u32);
         pub fn framebuffer_ok() -> u32;
@@ -604,6 +628,12 @@ mod api {
     pub fn framebuffer_texture(tex: u32) { unsafe { sys::framebuffer_texture(tex) } }
     pub fn framebuffer_multiview(attach: u32, tex: u32, samples: i32, base: i32, n: i32) -> bool { unsafe { sys::framebuffer_multiview(attach, tex, samples, base, n) != 0 } }
     pub fn create_texture_array(w: i32, h: i32, layers: i32, ifmt: u32) -> u32 { unsafe { sys::create_texture_array(w, h, layers, ifmt) } }
+    pub fn create_shadow_map(size: i32) -> u32 {
+        let t = unsafe { sys::create_shadow_map(size) };
+        super::shadow_params();
+        t
+    }
+    pub fn framebuffer_depth(tex: u32) { unsafe { sys::framebuffer_depth(tex) } }
     pub fn create_depth_stencil(w: i32, h: i32) -> u32 { unsafe { sys::create_depth_stencil(w, h) } }
     pub fn delete_renderbuffer(r: u32) { unsafe { sys::delete_renderbuffer(r) } }
     pub fn framebuffer_ok() -> bool { unsafe { sys::framebuffer_ok() != 0 } }
@@ -685,6 +715,8 @@ mod api {
     pub fn framebuffer_texture(tex: u32) {}
     pub fn framebuffer_multiview(attach: u32, tex: u32, samples: i32, base: i32, n: i32) -> bool { false }
     pub fn create_texture_array(w: i32, h: i32, layers: i32, ifmt: u32) -> u32 { 1 }
+    pub fn create_shadow_map(size: i32) -> u32 { 1 }
+    pub fn framebuffer_depth(tex: u32) {}
     pub fn create_depth_stencil(w: i32, h: i32) -> u32 { 1 }
     pub fn delete_renderbuffer(r: u32) {}
     pub fn attach_depth_stencil(r: u32) {}
@@ -698,3 +730,14 @@ mod api {
 }
 
 pub use api::*;
+
+/// The bound texture as a shadow map: compared when sampled (LEQUAL),
+/// linear (2 × 2 compares blended), clamped.
+fn shadow_params() {
+    tex_parameter(TEXTURE_MIN_FILTER, LINEAR);
+    tex_parameter(TEXTURE_MAG_FILTER, LINEAR);
+    tex_parameter(TEXTURE_WRAP_S, CLAMP_TO_EDGE);
+    tex_parameter(TEXTURE_WRAP_T, CLAMP_TO_EDGE);
+    tex_parameter(TEXTURE_COMPARE_MODE, COMPARE_REF_TO_TEXTURE);
+    tex_parameter(TEXTURE_COMPARE_FUNC, LEQUAL as i32);
+}
