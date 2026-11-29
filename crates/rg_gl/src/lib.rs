@@ -516,6 +516,25 @@ impl Renderer {
         first
     }
 
+    /// The textures of the hooked meshes' pictures (`Meshes::pictures`): asked
+    /// of the host when there is one, else those already uploaded.
+    fn mesh_pictures(&mut self, mut host: Option<&mut dyn Host>) -> std::collections::HashMap<String, u32> {
+        let mut out = std::collections::HashMap::new();
+        for src in self.meshes.pictures() {
+            let t = match host.as_deref_mut() {
+                Some(h) => self.picture(h, &src).map(|p| p.0),
+                None => self.pics.get_mut(&src).filter(|p| p.state == 0).map(|p| {
+                    p.used = self.frame;
+                    p.tex
+                }),
+            };
+            if let Some(t) = t {
+                out.insert(src, t);
+            }
+        }
+        out
+    }
+
     /// A picture's texture (asked of the host once; pending ones again each frame).
     fn picture(&mut self, host: &mut dyn Host, src: &str) -> Option<(u32, u32, u32)> {
         let frame = self.frame;
@@ -1128,7 +1147,8 @@ impl Renderer {
                     if !meshes_drawn {
                         // (one scene's: the first 3D layer)
                         meshes_drawn = true;
-                        self.calls += self.meshes.draw(xf);
+                        let pics = self.mesh_pictures(Some(&mut *host));
+                        self.calls += self.meshes.draw(xf, &pics);
                     }
                     if *phong {
                         gl::use_program(self.phong);
@@ -1353,7 +1373,8 @@ impl Renderer {
             gl::enable(gl::DEPTH_TEST);
             gl::depth_func(gl::LEQUAL);
             gl::depth_mask(true);
-            self.calls += self.meshes.draw(xf);
+            let pics = self.mesh_pictures(None);
+            self.calls += self.meshes.draw(xf, &pics);
             tris_pass(self, tris, true);
         }
         if let (Some(c), Some((tex, _, _, _, _))) = (panel, self.panel) {

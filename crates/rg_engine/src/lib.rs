@@ -30,6 +30,7 @@ pub mod gltf;
 pub mod heights;
 pub mod lod;
 pub mod motion;
+pub mod picture;
 pub mod rig;
 pub mod scene3d;
 pub mod splats;
@@ -1057,6 +1058,40 @@ impl Engine {
     }
 
     /// stereo: both eyes side by side into `scene.tris`, in game units
+    /// A glTF model as an rg.three mesh's `src` (`Scene::set_gltf`): its
+    /// pictures inside it become files beside it (`model.glb#0.png`) that the
+    /// host reads like any other.
+    fn read_gltf_mesh(&mut self, path: &str) {
+        let Some(bytes) = self.scene.mesh_bytes.take() else { return };
+        let base = vfs::dirname(path);
+        let asset = {
+            let fs = &self.vfs;
+            let side = |uri: &str| -> Option<Vec<u8>> {
+                let p = vfs::join(&base, uri);
+                if fs.exists(&p) { Some(fs.read(&p)) } else { None }
+            };
+            gltf::parse(&bytes, &side)
+        };
+        match asset {
+            Ok(a) => {
+                let mut pics = Vec::new();
+                for (i, im) in a.images.iter().enumerate() {
+                    if im.bytes.is_empty() {
+                        pics.push(if im.uri.is_empty() { String::new() } else { vfs::join(&base, &im.uri) });
+                    } else {
+                        let p = format!("{}#{}.{}", path, i, im.ext());
+                        if !self.vfs.exists(&p) {
+                            self.vfs.add(&p, im.bytes.clone());
+                        }
+                        pics.push(p);
+                    }
+                }
+                self.scene.set_gltf(&a, &pics);
+            }
+            Err(e) => self.log.push(format!("rg.three: {}: {}", path, e)),
+        }
+    }
+
     fn stereo_tris(&mut self) {
         let (gw, gh) = (self.ui.width, self.ui.height);
         let mut acc: Vec<f32> = Vec::new();
@@ -1258,6 +1293,10 @@ impl Engine {
                     let src = cmd.args.get("src").as_str();
                     let path = if src.starts_with('/') { src } else { vfs::join(&self.scene.dir, &src) };
                     self.scene.mesh_bytes = if self.vfs.exists(&path) { Some(self.vfs.read(&path)) } else { None };
+                    let ext = vfs::extension(&path);
+                    if ext == "glb" || ext == "gltf" {
+                        self.read_gltf_mesh(&path);
+                    }
                 }
                 self.scene.command(&cmd.name, &cmd.args);
                 continue;
@@ -1454,6 +1493,14 @@ impl Engine {
                 self.scene.eyes_only = eyes;
                 self.world.borrow_mut().eyes_only = eyes;
                 self.scene.split_through = !reply.get("scene3d").is_null();
+                // textured meshes the host does not draw per pixel: their pictures on the CPU
+                for p in self.scene.pictures_wanted() {
+                    let pic = if self.vfs.exists(&p) { picture::decode(&self.vfs.read(&p)) } else { None };
+                    if pic.is_none() {
+                        self.log.push(format!("rg.three: the picture {} cannot be read here (PNG or baseline JPEG)", p));
+                    }
+                    self.scene.add_picture(&p, pic);
+                }
                 self.scene.render(&mut self.draw, self.ui.width, self.ui.height);
                 let t0 = self.scene.tris.len();
                 self.world.borrow_mut().render(&reply.get("scene3d"), self.ui.width, self.ui.height, self.gl3d, &mut self.draw, &mut self.scene.tris);

@@ -98,6 +98,7 @@
         gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, self.bytes(p, n));
       },
       tex_parameter: function (p, v) { g().texParameteri(g().TEXTURE_2D, p, v); },
+      generate_mipmap: function () { g().generateMipmap(g().TEXTURE_2D); },
       pixel_store: function (p, v) { g().pixelStorei(p, v); },
       bind_framebuffer: function (f) { g().bindFramebuffer(g().FRAMEBUFFER, self.get(f)); },
       viewport: function (x, y, w, h) { g().viewport(x, y, w, h); },
@@ -148,7 +149,8 @@
         var img = host.images.get(src);
         if (!img) {
           if (host.imageState && host.imageState[src] === "error") return -2;
-          if (!host.imageState || !host.imageState[src]) host.image(src);
+          // (after the frame: reading the file calls into the engine, which is busy drawing now)
+          if (!host.imageState || !host.imageState[src]) Promise.resolve().then(function () { host.image(src); });
           return -1;
         }
         var gl = self.gl;

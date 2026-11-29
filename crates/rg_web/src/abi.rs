@@ -255,13 +255,13 @@ pub extern "C" fn rg_menv_len() -> usize {
 }
 
 /// The mesh hooks' batches into the result buffer, a line each:
-/// key, uniforms, first corner, corners (tab between); returns how many.
+/// key, uniforms, first corner, corners, picture (tab between); returns how many.
 #[no_mangle]
 pub extern "C" fn rg_mbatches() -> usize {
     with(|e| {
         let mut t = String::new();
-        for (k, u, first, n) in e.scene.mbatches.iter() {
-            t.push_str(&format!("{}\t{}\t{}\t{}\n", k, u, first, n));
+        for (k, u, first, n, pic) in e.scene.mbatches.iter() {
+            t.push_str(&format!("{}\t{}\t{}\t{}\t{}\n", k, u, first, n, pic));
         }
         RESULT.with(|b| *b.borrow_mut() = t.into_bytes());
         e.scene.mbatches.len()

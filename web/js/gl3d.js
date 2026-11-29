@@ -7,9 +7,10 @@
 // the 2D one, so parts of the scene never show through each other.
 //
 // On WebGL2 it also draws meshes through a game's mesh() hook (rg.shader
-// kind "mesh"): the engine's `mtris` (22 floats a corner, scene3d.rs) with
-// shaders/mesh/mesh.vs and the hook's mesh/mesh.fs from rg_shader, before
-// the triangles, so the depth sorts them.
+// kind "mesh") and meshes with a picture (rg.three texture): the engine's
+// `mtris` (27 floats a corner, scene3d.rs) with shaders/mesh/mesh.vs and the
+// hook's mesh/mesh.fs from rg_shader, before the triangles, so the depth
+// sorts them. `image(src)` gives a loaded picture (an <img>) or null.
 (function (global) {
   "use strict";
   // depth 2…3: a see-through face (a flame), its colour added over what is behind (alpha 0 under premultiplied
@@ -18,8 +19,10 @@
     "void main() { float g = step(1.5, d); v = vec4(c, 1.0 - g); gl_Position = vec4(p.x * xf.x + xf.z, p.y * xf.y + xf.w, (d - 2.0 * g) * 2.0 - 1.0, 1.0); }";
   var FS = "precision mediump float; varying vec4 v; void main() { gl_FragColor = v; }";
 
-  function Gl3D(canvas) {
+  function Gl3D(canvas, image) {
     this.canvas = canvas;
+    this.image = image || function () { return null; };
+    this.mtex = {};
     this.ok = false;
     this.shown = false;
     if (!canvas) return;
@@ -81,7 +84,7 @@
       });
       if (ok) gl.linkProgram(prog);
       if (ok && gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-        made = { prog: prog, xf: gl.getUniformLocation(prog, "xf"), env: ENV.map(function (e) { return gl.getUniformLocation(prog, e[0]); }), u: {} };
+        made = { prog: prog, xf: gl.getUniformLocation(prog, "xf"), tex: gl.getUniformLocation(prog, "rg_tex"), textured: gl.getUniformLocation(prog, "rg_textured"), env: ENV.map(function (e) { return gl.getUniformLocation(prog, e[0]); }), u: {} };
       }
     }
     this.mprogs[key] = made;
@@ -96,24 +99,44 @@
     else if (v.length === 4) gl.uniform4f(l, v[0], v[1], v[2], v[3]);
   }
 
-  // m: { tris: Float32Array, env: Float32Array, batches: [[key, uniforms, first, count]] }
+  // a mesh picture's texture (repeating, with mipmaps), or null while it loads
+  Gl3D.prototype.meshTexture = function (src) {
+    if (!src) return null;
+    if (this.mtex[src]) return this.mtex[src];
+    var img = this.image(src);
+    if (!img) return null;
+    var gl = this.gl, t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    this.mtex[src] = t;
+    return t;
+  };
+
+  // m: { tris: Float32Array, env: Float32Array, batches: [[key, uniforms, first, count, picture]] }
   Gl3D.prototype.drawMeshes = function (m, xf) {
     var gl = this.gl;
-    if (!this.webgl2 || !m || m.tris.length < 66 || !m.batches.length) return;
+    if (!this.webgl2 || !m || m.tris.length < 81 || !m.batches.length) return;
     if (!this.mbuf) {
       this.mbuf = gl.createBuffer();
       this.mvao = gl.createVertexArray();
       gl.bindVertexArray(this.mvao);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.mbuf);
-      [[0, 4, 0], [1, 3, 16], [2, 3, 28], [3, 3, 40], [4, 3, 52], [5, 3, 64], [6, 3, 76]].forEach(function (a) {
+      [[0, 4, 0], [1, 3, 16], [2, 3, 28], [3, 3, 40], [4, 3, 52], [5, 3, 64], [6, 3, 76], [7, 2, 88], [8, 3, 96]].forEach(function (a) {
         gl.enableVertexAttribArray(a[0]);
-        gl.vertexAttribPointer(a[0], a[1], gl.FLOAT, false, 88, a[2]);
+        gl.vertexAttribPointer(a[0], a[1], gl.FLOAT, false, 108, a[2]);
       });
     }
     gl.bindVertexArray(this.mvao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.mbuf);
     gl.bufferData(gl.ARRAY_BUFFER, m.tris, gl.STREAM_DRAW);
-    var corners = Math.floor(m.tris.length / 22);
+    var corners = Math.floor(m.tris.length / 27);
     for (var i = 0; i < m.batches.length; i++) {
       var b = m.batches[i], p = this.meshProg(b[0]);
       if (!p) p = this.meshProg("");
@@ -122,6 +145,13 @@
       if (count <= 0) continue;
       gl.useProgram(p.prog);
       gl.uniform4f(p.xf, xf[0], xf[1], xf[2], xf[3]);
+      var tex = this.meshTexture(b[4]);
+      if (tex) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.uniform1i(p.tex, 0);
+      }
+      if (p.textured) gl.uniform1f(p.textured, tex ? 1 : 0);
       for (var e = 0, at = 0; e < ENV.length; at += ENV[e][1], e++) {
         if (at + ENV[e][1] <= m.env.length) uniform(gl, p.env[e], m.env.subarray(at, at + ENV[e][1]));
       }

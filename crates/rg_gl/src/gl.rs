@@ -27,6 +27,8 @@ pub const TEXTURE_WRAP_T: u32 = 0x2803;
 pub const LINEAR: i32 = 0x2601;
 pub const NEAREST: i32 = 0x2600;
 pub const CLAMP_TO_EDGE: i32 = 0x812F;
+pub const REPEAT: i32 = 0x2901;
+pub const LINEAR_MIPMAP_LINEAR: i32 = 0x2703;
 pub const BLEND: u32 = 0x0BE2;
 pub const DEPTH_TEST: u32 = 0x0B71;
 pub const STENCIL_TEST: u32 = 0x0B90;
@@ -94,6 +96,7 @@ mod sys {
         pub fn glTexImage2D(t: u32, level: i32, ifmt: i32, w: i32, h: i32, border: i32, fmt: u32, ty: u32, px: *const u8);
         pub fn glTexSubImage2D(t: u32, level: i32, x: i32, y: i32, w: i32, h: i32, fmt: u32, ty: u32, px: *const u8);
         pub fn glTexParameteri(t: u32, p: u32, v: i32);
+        pub fn glGenerateMipmap(t: u32);
         pub fn glPixelStorei(p: u32, v: i32);
         pub fn glBindFramebuffer(t: u32, f: u32);
         pub fn glViewport(x: i32, y: i32, w: i32, h: i32);
@@ -225,6 +228,7 @@ mod api {
         unsafe { glTexSubImage2D(super::TEXTURE_2D, 0, x, y, w, h, super::RGBA, super::UNSIGNED_BYTE, px.as_ptr()) }
     }
     pub fn tex_parameter(p: u32, v: i32) { unsafe { glTexParameteri(super::TEXTURE_2D, p, v) } }
+    pub fn generate_mipmap() { unsafe { glGenerateMipmap(super::TEXTURE_2D) } }
     pub fn pixel_store(p: u32, v: i32) { unsafe { glPixelStorei(p, v) } }
     pub fn bind_framebuffer(f: u32) { unsafe { glBindFramebuffer(super::FRAMEBUFFER, f) } }
     pub fn viewport(x: i32, y: i32, w: i32, h: i32) { unsafe { glViewport(x, y, w, h) } }
@@ -377,6 +381,7 @@ mod sys {
         pub fn tex_image(w: i32, h: i32, p: *const u8, n: usize);
         pub fn tex_sub_image(x: i32, y: i32, w: i32, h: i32, p: *const u8, n: usize);
         pub fn tex_parameter(p: u32, v: i32);
+        pub fn generate_mipmap();
         pub fn pixel_store(p: u32, v: i32);
         pub fn bind_framebuffer(f: u32);
         pub fn viewport(x: i32, y: i32, w: i32, h: i32);
@@ -451,6 +456,7 @@ mod api {
     }
     pub fn tex_sub_image(x: i32, y: i32, w: i32, h: i32, px: &[u8]) { unsafe { sys::tex_sub_image(x, y, w, h, px.as_ptr(), px.len()) } }
     pub fn tex_parameter(p: u32, v: i32) { unsafe { sys::tex_parameter(p, v) } }
+    pub fn generate_mipmap() { unsafe { sys::generate_mipmap() } }
     pub fn pixel_store(p: u32, v: i32) { unsafe { sys::pixel_store(p, v) } }
     pub fn bind_framebuffer(f: u32) { unsafe { sys::bind_framebuffer(f) } }
     pub fn viewport(x: i32, y: i32, w: i32, h: i32) { unsafe { sys::viewport(x, y, w, h) } }
@@ -517,6 +523,7 @@ mod api {
     pub fn tex_image(w: i32, h: i32, px: Option<&[u8]>) {}
     pub fn tex_sub_image(x: i32, y: i32, w: i32, h: i32, px: &[u8]) {}
     pub fn tex_parameter(p: u32, v: i32) {}
+    pub fn generate_mipmap() {}
     pub fn pixel_store(p: u32, v: i32) {}
     pub fn bind_framebuffer(f: u32) {}
     pub fn viewport(x: i32, y: i32, w: i32, h: i32) {}
