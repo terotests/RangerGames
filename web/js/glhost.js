@@ -127,6 +127,18 @@
       create_framebuffer: function () { return self.put(g().createFramebuffer()); },
       delete_framebuffer: function (f) { var o = self.get(f); if (o) { g().deleteFramebuffer(o); self.objs[f] = null; self.free.push(f); } },
       framebuffer_texture: function (t) { var gl = g(); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, self.get(t), 0); },
+      framebuffer_multiview: function (attach, t, samples, base, n) {
+        var gl = g(), e = gl.getExtension("OVR_multiview2");
+        if (!e || samples > 1) return 0;
+        e.framebufferTextureMultiviewOVR(gl.FRAMEBUFFER, attach, self.get(t), 0, base, n);
+        return 1;
+      },
+      create_texture_array: function (w, h, layers, fmt) {
+        var gl = g(), t = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+        gl.texStorage2D ? gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, fmt, w, h, layers) : 0;
+        return self.put(t);
+      },
       create_depth_stencil: function (w, h) {
         var gl = g(), rb = gl.createRenderbuffer();
         gl.bindRenderbuffer(gl.RENDERBUFFER, rb);

@@ -192,6 +192,31 @@ pub extern "C" fn rg_xr_eye(i: i32, fbo: u32, x: i32, y: i32, w: i32, h: i32, r:
     })
 }
 
+fn mv_frame(q: &rg_engine::XrEyeFrame) -> rg_gl::MvEyeFrame<'_> {
+    rg_gl::MvEyeFrame { units: q.units, tris: &q.tris, panel: q.panel.as_deref(), over: &q.over, gdraws: &q.gdraws, genv: &q.genv, env: &q.menv, cam: q.cam }
+}
+
+/// Paints both eyes in one pass (OVR_multiview2) into `fbo`, a framebuffer
+/// of two views (a texture array's layers; a handle of glhost.js), at x, y,
+/// w, h pixels, over r, g, b: 1 painted, 0 not (no multiview here, or an
+/// eye needs rg_xr_eye of its own: then rg_xr_prepare and rg_xr_eye each).
+#[no_mangle]
+pub extern "C" fn rg_xr_eyes_mv(fbo: u32, x: i32, y: i32, w: i32, h: i32, r: f32, g: f32, b: f32) -> i32 {
+    with(|e| {
+        if e.xr_eyes() < 2 || !GL.with(|gl| gl.borrow_mut().multiview_ok()) {
+            return 0;
+        }
+        let Some(a) = e.xr_eye_multiview(0) else { return 0 };
+        let Some(c) = e.xr_eye_multiview(1) else { return 0 };
+        GL.with(|gl| {
+            let mut gl = gl.borrow_mut();
+            gl.upload_gdraw_pictures(&mut WebGlHost, &[&a.gdraws, &c.gdraws]);
+            gl.render_eyes_multiview(fbo, [x, y, w, h], &[mv_frame(&a), mv_frame(&c)], [r, g, b, 1.0]);
+            1
+        })
+    })
+}
+
 /// Dev reload: a picture changed in the VFS, its texture is uploaded again when next drawn.
 #[no_mangle]
 pub unsafe extern "C" fn rg_gl_forget(p: *const u8, n: usize) {

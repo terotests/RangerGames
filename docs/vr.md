@@ -105,6 +105,18 @@ pixel on a flat screen, stay on the CPU. `adb shell setprop debug.rg.gpumesh 0`
 "1@5;450,240@40;PageDown@120"` times a game's frames both ways (W=640 H=360
 for DeepDiver): the dive went from 33 to 13 ms a frame on a desktop.
 
+Both eyes in one pass (OVR_multiview2): on the Quest the two eyes are one
+swapchain image of two layers, and when an eye has nothing of its own (no
+draw stream, blur, clouds or CPU meshes of the old path) one pass paints
+both: the GPU objects are drawn once per frame with `gl_ViewID_OVR` choosing
+the eye's matrices, lights and camera offset, the CPU triangles of both eyes
+are one buffer of which each view keeps its own half, and the panel is drawn
+once. Otherwise each eye is painted into its layer as before. The web
+version still paints the eyes one by one; `rg_xr_eyes_mv` (glabi.rs) is the
+same pass for a texture array, used to compare the two in a browser.
+`adb shell setprop debug.rg.multiview 0` turns it off; the log says
+`VR: both eyes in one pass (multiview)` when it is on.
+
 Real ground close by (a planet with `height`, draw.rs `sphere`, 80 numbers):
 the 32-bit eye of a sphere command is only to about 6e-8 radii (10 cm on the
 Moon), so two eyes 6.4 cm apart came out 0 to 15 cm apart and the ground's
@@ -171,6 +183,7 @@ other settings (they apply the next time the app starts):
 adb shell setprop debug.rg.xrfov 3        # foveation 0 none … 3 high (2)
 adb shell setprop debug.rg.xrhz 90        # 72 (default), 80, 90, 120; 0 the runtime's
 adb shell setprop debug.rg.xrsamples 0    # MSAA samples in the eyes (4)
+adb shell setprop debug.rg.multiview 0    # each eye in a pass of its own (1)
 ```
 
 Controllers: the trigger taps the panel or clicks a 3D object, the stick

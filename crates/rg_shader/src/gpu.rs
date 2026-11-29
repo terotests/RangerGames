@@ -40,6 +40,8 @@ pub struct GMesh {
 /// One object drawn from a [`GMesh`].
 #[derive(Clone)]
 pub struct GDraw {
+    /// the object's own number (the same in both eyes)
+    pub obj: u64,
     pub mesh: Rc<GMesh>,
     /// the object's own units to the world minus the eye: three columns, then the place
     pub m: [f32; 12],
