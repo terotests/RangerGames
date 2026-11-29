@@ -3127,6 +3127,10 @@ impl Scene {
                     // each lump a soft disc: the rings' steps and corners showed on a
                     // veil thousands of km wide (Tero, Chicxulub from far in VR)
                     for (c, lr, fade) in dust_lumps(v, pf) {
+                        // laid at its near side: a flat disc at its middle's depth, half
+                        // of it under the ground, was cut by the globe along the facets
+                        // of its depth, in steps that turned with the head (Quest v101)
+                        let dz = d((c[2] - lr).max(near)) + 2.0;
                         if let Some(pts) = puff_disc(c, lr, focal, cx * 2.0, cy * 2.0, near) {
                             let a = (pf[4] * fade * DUST_SOFT * o.opacity).clamp(0.0, 1.0);
                             let corners: Vec<V3> = pts.chunks_exact(2).map(|p| [p[0], p[1], dz]).collect();
