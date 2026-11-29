@@ -2,9 +2,6 @@
 #
 # RangerGames: a game engine for web, Android and desktop (Raspberry Pi).
 #
-#   crates/rg_core    the portable core in Ranger's strict Rust subset
-#                     (`use ranger::prelude::*`): VFS, input, host commands,
-#                     the binary draw stream, math. Builds with cargo and rgrc.
 #   crates/rg_engine  the engine: CErXes runs the game's TSX, EVG lays out
 #                     its element tree with the game's CSS, rg_core holds the rest
 #   crates/rg_web     the engine as a WebAssembly module (wasm32-wasip1) for
@@ -13,11 +10,17 @@
 #   crates/rg_android the engine as a native library (Android NDK, JNI) for
 #                     the Android app: no WebView, no WebAssembly
 #
-# .deps/ is filled by scripts/setup.sh (Ranger with lib/evg, ComponentEngine).
+# The 3D core and the portable core live in github.com/terotests/Ranger3D
+# (.deps/Ranger3D): rg_core (JSON, VFS, clock, animations; Ranger's strict
+# subset), rg_shader + shaders/, rg_gl (WebGL2 / GLES 3), rg_three and rg3d
+# (scene3d, fiber, globes, particles … and the draw stream).
+#
+# .deps/ is filled by scripts/setup.sh (Ranger with lib/evg, ComponentEngine,
+# Ranger3D with RangerThree).
 
 [workspace]
 resolver = "2"
-members = ["crates/rg_core", "crates/rg_gl", "crates/rg_shader", "crates/rg_evg", "crates/rg_engine", "crates/rg_three", "crates/rg_web", "crates/rg_cli", "crates/rg_android", "crates/chimera", "crates/rg_voice"]
+members = ["crates/rg_evg", "crates/rg_engine", "crates/rg_web", "crates/rg_cli", "crates/rg_android", "crates/chimera", "crates/rg_voice"]
 exclude = [".deps", "crates/rg_web_dom"]
 
 [workspace.package]

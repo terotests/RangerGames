@@ -1,7 +1,7 @@
 # Animation on one clock
 
 Every game animates with the same engine code, run natively in Rust
-(`crates/rg_core/src/anim.rs`, `clock.rs`, `easing.rs`) before the game's
+(`Ranger3D crates/rg_core/src/anim.rs`, `clock.rs`, `easing.rs`) before the game's
 `tick` each frame. The game's script only describes the motion; the engine
 times it, eases it, interpolates it and writes the values onto the game's
 objects. The same source builds into Ranger's other targets (JavaScript,

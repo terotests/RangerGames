@@ -20,25 +20,12 @@
 //! Each platform is a thin host around this: `rg_web` (WebAssembly, the
 //! browser and the Android WebView shell) and `rg_cli` (headless, tests).
 
-pub mod burst;
-pub mod clouds;
-pub mod draw;
-pub mod features;
-pub mod fiber;
-pub mod fluid;
-pub mod globe;
-pub mod gltf;
-pub mod heights;
-pub mod lod;
-pub mod particles;
-pub mod motion;
-pub mod picture;
-pub mod rig;
-pub mod scene3d;
-pub mod splats;
+// The 3D core lives in github.com/terotests/Ranger3D (crate rg3d); its
+// modules keep their old paths here (crate::scene3d, rg_engine::draw …).
+pub use rg3d::{burst, clouds, draw, features, fiber, fluid, globe, gltf, heights, lod, motion, particles, picture, rig, scene3d, splats, xr};
+pub use rg3d::draw_command;
 pub mod script;
 pub mod ui;
-pub mod xr;
 
 use draw::DrawStream;
 use rg_core::host::HostCommand;

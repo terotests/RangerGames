@@ -454,7 +454,7 @@ impl Ui {
         let key = format!("{}x{}|{}", w, h, tree.write());
         if self.root.is_some() && key == self.last_key {
             for c in self.last_cmds.iter() {
-                out.command(&c.borrow());
+                crate::draw_command!(out, &*c.borrow());
             }
             return;
         }
@@ -549,7 +549,7 @@ impl Ui {
         let cmds = dl.borrow().cmds.clone();
         fit_text_runs(&cmds, &te);
         for c in cmds.iter() {
-            out.command(&c.borrow());
+            crate::draw_command!(out, &*c.borrow());
         }
         self.last_cmds = cmds;
     }
