@@ -142,6 +142,17 @@ use std::rc::Rc;
 
 type V3 = [f64; 3];
 
+/// The depth range `dn`…`df` in powers of two (dn rounded down, df up),
+/// keeping the last frame's `prev` while it still holds the range and is
+/// at most 4 times wider at either end: a range fitted anew each frame
+/// moved every surface's depth a little each frame and each eye, and close
+/// surfaces took turns in front. At most 2 of the 24 depth bits are lost.
+fn steady_range(prev: (f64, f64), dn: f64, df: f64) -> (f64, f64) {
+    let n = if prev.0 > 0.0 && prev.0 <= dn && prev.0 * 4.0 >= dn { prev.0 } else { dn.log2().floor().exp2() };
+    let f = if prev.1 >= df && prev.1 <= df * 4.0 { prev.1 } else { df.log2().ceil().exp2() };
+    (n, f.max(n * 2.0))
+}
+
 fn sub(a: V3, b: V3) -> V3 { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
 fn add(a: V3, b: V3) -> V3 { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
 fn mul(a: V3, k: f64) -> V3 { [a[0] * k, a[1] * k, a[2] * k] }
@@ -1451,6 +1462,8 @@ pub struct Scene {
     fov: f64,
     /// the near plane, in the game's units (camera `near`; 0.05)
     near: f64,
+    /// the depth range of the last frame (`steady_range`)
+    depth_range: (f64, f64),
     /// polygons drawn in the last frame
     pub drawn: usize,
     /// the host draws depth-tested triangles (set by the engine every frame)
@@ -1717,6 +1730,7 @@ impl Scene {
             up: [0.0, 1.0, 0.0],
             fov: 50.0,
             near: 0.05,
+            depth_range: (0.0, 0.0),
             drawn: 0,
             gl: false,
             unified: false,
@@ -3181,6 +3195,10 @@ impl Scene {
             }
         }
         let (dn, df) = if zmin <= zmax { let dn = (zmin * 0.9).max(near); (dn, (zmax * 1.1).max(dn * 1.01)) } else { (0.2, 2000.0) };
+        // kept steady from frame to frame and between the eyes, so that the
+        // depth of a surface does not round differently each frame
+        let (dn, df) = steady_range(self.depth_range, dn, df);
+        self.depth_range = (dn, df);
         let depth = |z: f64| ((1.0 / dn - 1.0 / z.max(dn)) / (1.0 / dn - 1.0 / df)).clamp(0.0, 1.0);
         // clip against the near plane, project; corners as (x, y, view z)
         let project = |v: &[V3]| -> Vec<V3> {
@@ -3976,6 +3994,29 @@ pub(crate) fn grow(pts: Vec<f32>) -> Vec<f32> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod steady_range_tests {
+    use super::steady_range;
+
+    #[test]
+    fn the_depth_range_stays_while_the_view_moves_a_little() {
+        let r = steady_range((0.0, 0.0), 0.3, 40.0);
+        assert_eq!(r, (0.25, 64.0));
+        // the nearest corner and the farthest wander a little: the same range
+        for (n, f) in [(0.27, 41.0), (0.31, 35.0), (0.9, 60.0), (0.26, 17.0)] {
+            assert_eq!(steady_range(r, n, f), r);
+        }
+        // something comes closer than the range, or the far end grows past it
+        assert_eq!(steady_range(r, 0.2, 40.0), (0.125, 64.0));
+        assert_eq!(steady_range(r, 0.3, 70.0), (0.25, 128.0));
+        // the view opens far beyond: a new range
+        assert_eq!(steady_range(r, 2.0, 40.0), (2.0, 64.0));
+        // Solar Pilot's ship close by: the range still reaches it
+        let (n, _) = steady_range((0.0, 0.0), 0.036, 1e8);
+        assert!(n <= 0.036 && n > 0.036 / 2.0);
+    }
 }
 
 #[cfg(test)]

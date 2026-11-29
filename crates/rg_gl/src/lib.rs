@@ -546,6 +546,15 @@ impl Renderer {
         out
     }
 
+    /// VR: asks the host for the hooked meshes' pictures (`Meshes::pictures`)
+    /// before the eyes are painted; `render_eye` has no host and uses only
+    /// the textures already uploaded. Call after `meshes.set`.
+    pub fn upload_mesh_pictures(&mut self, host: &mut dyn Host) {
+        if self.init() {
+            self.mesh_pictures(Some(host));
+        }
+    }
+
     /// A picture's texture (asked of the host once; pending ones again each frame).
     fn picture(&mut self, host: &mut dyn Host, src: &str) -> Option<(u32, u32, u32)> {
         let frame = self.frame;
