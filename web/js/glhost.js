@@ -74,6 +74,7 @@
         var u = self.get(l), x = g();
         if (n === 1) x.uniform1f(u, a); else if (n === 2) x.uniform2f(u, a, b); else if (n === 3) x.uniform3f(u, a, b, c); else x.uniform4f(u, a, b, c, d);
       },
+      uniform4fv: function (l, p, n) { if (l >= 0) g().uniform4fv(self.get(l), new Float32Array(self.memory.buffer, p >>> 0, n)); },
       create_buffer: function () { return self.put(g().createBuffer()); },
       bind_buffer: function (t, b) { g().bindBuffer(t, self.get(b)); },
       buffer_data: function (t, p, n, usage) { g().bufferData(t, self.bytes(p, n), usage); },

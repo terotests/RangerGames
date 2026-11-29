@@ -92,6 +92,19 @@ the eye's own part of it is `xr_view`. Positions stay in f64 up to the
 projection, relative to the eye, so real distances (a planet 10⁸ units away)
 keep their precision.
 
+Solid meshes are drawn on the GPU (rg_gl, `Scene3d::gdraws`): their corners
+go to a buffer once, and each eye gets one draw an object, with its matrix
+from its own units to the world minus the eye worked out in f64 (exact at
+Solar Pilot's scale too). `shaders/mesh/gmesh.vs` lights and projects each
+corner as the CPU does the other faces (the water, caustics, lamps, fog,
+the surface seen from below), so a game's mesh() hook gets the same values
+either way. See-through and out-of-focus objects, and smooth meshes lit per
+pixel on a flat screen, stay on the CPU. `adb shell setprop debug.rg.gpumesh 0`
+(the web: `?gpumesh=0`) draws everything on the CPU as before, for comparing.
+`cargo run --release -p rg_engine --example bench_gpu -- deepdiver
+"1@5;450,240@40;PageDown@120"` times a game's frames both ways (W=640 H=360
+for DeepDiver): the dive went from 33 to 13 ms a frame on a desktop.
+
 Real ground close by (a planet with `height`, draw.rs `sphere`, 80 numbers):
 the 32-bit eye of a sphere command is only to about 6e-8 radii (10 cm on the
 Moon), so two eyes 6.4 cm apart came out 0 to 15 cm apart and the ground's

@@ -71,6 +71,8 @@
           gh.memory = self.x.memory;
           if (self.x.rg_gl_all) {
             self.x.rg_gl_all(1);
+            // ?gpumesh=0: meshes face by face on the CPU (to compare with the GPU's)
+            if (self.x.rg_gpu_meshes && /[?&]gpumesh=0/.test(location.search)) self.x.rg_gpu_meshes(0);
             gh.canvas.style.visibility = "visible";
             if (self.xr && self.x.rg_xr_input) self.xr.caps();
           } else {

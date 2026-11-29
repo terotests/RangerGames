@@ -61,6 +61,13 @@ pub extern "C" fn rg_gl_all(on: i32) {
     })
 }
 
+/// on (1, the default): meshes are drawn on the GPU (scene3d.rs `gdraws`);
+/// 0: face by face on the CPU (the page's ?gpumesh=0, for comparing)
+#[no_mangle]
+pub extern "C" fn rg_gpu_meshes(on: i32) {
+    with(|e| e.gpu_meshes = on != 0)
+}
+
 /// Paints the last frame into the page's WebGL2 canvas (width × height
 /// pixels, `dpr` pixels per CSS pixel); 1 when it worked.
 #[no_mangle]
@@ -71,6 +78,7 @@ pub extern "C" fn rg_gl_frame(width: i32, height: i32, dpr: f64, r: f32, g: f32,
             let v = rg_gl::View { scale: e.scale as f32, x: e.off_x as f32, y: e.off_y as f32, w: e.ui.width as f32, h: e.ui.height as f32, density: dpr as f32, width, height };
             gl.meshes.set(&e.scene.mtris, &e.scene.mbatches, &e.scene.menv);
             gl.meshes.set_gpu(&e.scene.mgpu);
+            gl.meshes.set_gdraws(&e.scene.gdraws, &e.scene.genv);
             gl.blur.set(&e.scene.btris, &e.scene.blurs);
             gl.clouds.set(&e.scene.cloudv);
             gl.render(&mut WebGlHost, &e.draw.nums, &e.draw.strings, &e.scene.tris, &e.scene.ptris, &e.scene.plights, &v, [r, g, b, 1.0]);
@@ -168,6 +176,7 @@ pub extern "C" fn rg_xr_eye(i: i32, fbo: u32, x: i32, y: i32, w: i32, h: i32, r:
             let mut gl = gl.borrow_mut();
             gl.meshes.set(&e.scene.mtris, &e.scene.mbatches, &e.scene.menv);
             gl.meshes.set_gpu(&e.scene.mgpu);
+            gl.meshes.set_gdraws(&e.scene.gdraws, &e.scene.genv);
             gl.upload_mesh_pictures(&mut host);
             let stream = e.xr_eye_view(w).map(|v| rg_gl::EyeStream {
                 host: &mut host,

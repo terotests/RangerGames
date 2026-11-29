@@ -142,6 +142,27 @@ fn engine(planets: bool, q: [f64; 4]) -> Engine {
     e
 }
 
+/// The corners of the scene's GPU draws (rg_shader gpu.rs) whose colour is at
+/// least r and at most g and b of `lim`, on the screen as gmesh.vs puts them.
+fn gpu_corners(e: &Engine, lim: [f32; 3]) -> Vec<(f64, f64)> {
+    let g = &e.scene.genv;
+    let mut out = Vec::new();
+    for d in e.scene.gdraws.iter() {
+        for c in d.mesh.data.chunks_exact(rg_shader::gpu::GSTRIDE) {
+            if c[9] < lim[0] || c[10] > lim[1] || c[11] > lim[2] {
+                continue;
+            }
+            let m = &d.m;
+            let q: Vec<f64> = (0..3).map(|k| (m[k] * c[0] + m[3 + k] * c[1] + m[6 + k] * c[2] + m[9 + k]) as f64).collect();
+            let dotv = |o: usize| q[0] * g[o] as f64 + q[1] * g[o + 1] as f64 + q[2] * g[o + 2] as f64;
+            let (vx, vy, vz) = (dotv(0), dotv(3), dotv(6));
+            let (f, cx, cy) = (g[9] as f64, g[10] as f64, g[11] as f64);
+            out.push((cx + vx / vz * f, cy - vy / vz * f));
+        }
+    }
+    out
+}
+
 /// Eye `i` in the world, as the engine places it.
 fn world_eye(e: &Engine, i: usize) -> Eye {
     let (p, r, u, f) = e.scene.rig();
@@ -161,11 +182,14 @@ fn every_box_corner_in_an_eye_leads_back_to_the_box() {
             let (w, h) = e.xr_eye_size(i);
             assert!((w - eye.size().0).abs() < 1e-9 && (h - eye.size().1).abs() < 1e-9);
             let mut n = 0;
-            for v in e.scene.tris.chunks_exact(6) {
-                // the box's red faces (the room's sky and floor are not drawn in VR scenes)
-                if v[3] < 0.2 || v[4] > 0.3 {
-                    continue;
-                }
+            // the box's red faces (the room's sky and floor are not drawn in VR scenes):
+            // as triangles placed on the CPU, or drawn on the GPU (placed here as
+            // shaders/mesh/gmesh.vs places them)
+            let mut pts: Vec<(f64, f64)> = e.scene.tris.chunks_exact(6).filter(|v| v[3] >= 0.2 && v[4] <= 0.3).map(|v| (v[0] as f64, v[1] as f64)).collect();
+            pts.extend(gpu_corners(&e, [0.2, 1.0, 0.3]));
+            assert!(!e.scene.gdraws.is_empty(), "rg_gl draws the box on the GPU");
+            for &(x, y) in pts.iter() {
+                let v = [x as f32, y as f32];
                 let (o, d) = unproject(&eye, v[0] as f64, v[1] as f64);
                 assert!(ray_hits_box(o, d, BOX_LO, BOX_HI, 1e-4), "turn {:?} eye {}: ({}, {}) misses the box", (y, p, r), i, v[0], v[1]);
                 n += 1;
@@ -240,10 +264,10 @@ fn a_planets_horizon_and_the_ship_lead_back_from_each_eyes_stream() {
             let gv = e.xr_eye_view(pw).unwrap();
             let s_real = pw as f64 / real.size().0;
             let mut n = 0;
-            for t in e.scene.tris.chunks_exact(6) {
-                if t[3] < 0.2 || t[4] > 0.3 {
-                    continue;
-                }
+            let mut pts: Vec<(f32, f32)> = e.scene.tris.chunks_exact(6).filter(|t| t[3] >= 0.2 && t[4] <= 0.3).map(|t| (t[0], t[1])).collect();
+            pts.extend(gpu_corners(&e, [0.2, 1.0, 0.3]).into_iter().map(|p| (p.0 as f32, p.1 as f32)));
+            for &(tx, ty) in pts.iter() {
+                let t = [tx, ty];
                 let (o, d) = unproject(&sym, t[0] as f64, t[1] as f64);
                 assert!(ray_hits_box(o, d, BOX_LO, BOX_HI, 1e-4), "turn {:?} eye {}: symmetric ({}, {}) misses the box", (y, p, r), i, t[0], t[1]);
                 // the painter: pixel = scale · unit + offset; back in the eye's own units

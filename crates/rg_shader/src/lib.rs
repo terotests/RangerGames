@@ -21,6 +21,8 @@
 
 include!(concat!(env!("OUT_DIR"), "/builtin.rs"));
 
+pub mod gpu;
+
 /// The source of a built-in file (`"splat/show.fs"`, `"lib/heat.glsl"`).
 pub fn builtin(path: &str) -> Option<&'static str> {
     BUILTIN.iter().find(|(p, _)| *p == path).map(|(_, s)| *s)
