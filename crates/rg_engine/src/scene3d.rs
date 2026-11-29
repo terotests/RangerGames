@@ -138,8 +138,21 @@
 
 use crate::draw::DrawStream;
 use rg_core::json::Json;
+use rg_shader::gpu::{GDraw, GMesh, GENV, GHEAD, GLIGHTS, GSTRIDE};
+use std::rc::Rc;
 
 type V3 = [f64; 3];
+
+/// The depth range `dn`…`df` in powers of two (dn rounded down, df up),
+/// keeping the last frame's `prev` while it still holds the range and is
+/// at most 4 times wider at either end: a range fitted anew each frame
+/// moved every surface's depth a little each frame and each eye, and close
+/// surfaces took turns in front. At most 2 of the 24 depth bits are lost.
+fn steady_range(prev: (f64, f64), dn: f64, df: f64) -> (f64, f64) {
+    let n = if prev.0 > 0.0 && prev.0 <= dn && prev.0 * 4.0 >= dn { prev.0 } else { dn.log2().floor().exp2() };
+    let f = if prev.1 >= df && prev.1 <= df * 4.0 { prev.1 } else { df.log2().ceil().exp2() };
+    (n, f.max(n * 2.0))
+}
 
 fn sub(a: V3, b: V3) -> V3 { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
 fn add(a: V3, b: V3) -> V3 { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
@@ -849,6 +862,12 @@ struct Obj {
     /// changes (render_gl): the key (turn, scale, colour, mesh, the sun's way), the
     /// normals, the colours and the sun reaching each corner (`horizon_light`)
     corners: std::cell::RefCell<(Vec<f64>, Vec<V3>, Vec<V3>, Vec<f64>)>,
+    /// drawn on the GPU (`Scene::gdraws`): its meshes' corners as the GPU takes
+    /// them, by what they were made from (a few: the levels of detail it swaps
+    /// between), the latest first
+    gmeshes: std::cell::RefCell<Vec<(Vec<f64>, Rc<GMesh>)>>,
+    /// the ball round the mesh in its own units (gen, middle, reach)
+    gball: std::cell::Cell<(u64, V3, f64)>,
     /// a hooked smooth mesh's corners for the GPU (`Scene::mgpu`), kept while
     /// nothing they come from changes
     gpu: std::cell::RefCell<GpuCorners>,
@@ -1463,6 +1482,8 @@ pub struct Scene {
     fov: f64,
     /// the near plane, in the game's units (camera `near`; 0.05)
     near: f64,
+    /// the depth range of the last frame (`steady_range`)
+    depth_range: (f64, f64),
     /// polygons drawn in the last frame
     pub drawn: usize,
     /// the host draws depth-tested triangles (set by the engine every frame)
@@ -1541,6 +1562,20 @@ pub struct Scene {
     /// sun's way x, y, z, its colour r, g, b, the sky r, g, b, caustics,
     /// caustic scale
     pub menv: Vec<f32>,
+    /// the host draws meshes on the GPU (`gdraws`; rg_gl: set by the engine every frame)
+    pub gpu_ok: bool,
+    /// Meshes drawn on the GPU (rg_shader gpu.rs), when `gpu_ok`: solid objects
+    /// that need nothing done per face on the CPU (no see-through, no blur, not
+    /// lit per pixel on a flat screen): their corners stay on
+    /// the GPU and each is one draw with its matrix from its own units to the
+    /// world minus the eye, in f64 here; the GPU lights and projects them as
+    /// the CPU does the other faces (shaders/mesh/gmesh.vs), with the same
+    /// depth, so they and `tris` hide each other right. Drawn before `tris`.
+    pub gdraws: Vec<GDraw>,
+    /// what the draws share (gpu.rs `GENV` floats): the view's right, up and
+    /// forward, focal, its centre x and y, depth's near and far ends, the fog
+    /// (on, near, far, colour), the lights' count and the lights (`GLIGHT` each)
+    pub genv: Vec<f32>,
     /// the host keeps hooked meshes' corners on the GPU (`mgpu`; rg_gl, set by the
     /// engine every frame)
     pub mesh_gpu: bool,
@@ -1732,6 +1767,7 @@ impl Scene {
             up: [0.0, 1.0, 0.0],
             fov: 50.0,
             near: 0.05,
+            depth_range: (0.0, 0.0),
             drawn: 0,
             gl: false,
             unified: false,
@@ -1746,6 +1782,9 @@ impl Scene {
             clouds: None,
             cloudv: Vec::new(),
             menv: Vec::new(),
+            gpu_ok: false,
+            gdraws: Vec::new(),
+            genv: Vec::new(),
             ptris: Vec::new(),
             plights: Vec::new(),
             textures: false,
@@ -1917,6 +1956,8 @@ impl Scene {
                     cache: None,
                     corners: Default::default(),
                     gpu: Default::default(),
+                    gmeshes: Default::default(),
+                    gball: std::cell::Cell::new((0, [0.0; 3], 0.0)),
                 };
                 let mut o = o;
                 // a baked mesh file: the object's mesh is one of its parts
@@ -2253,6 +2294,7 @@ impl Scene {
         self.mtris.clear();
         self.mgpu.clear();
         self.mbatches.clear();
+        self.gdraws.clear();
         if !self.active {
             return;
         }
@@ -2286,6 +2328,7 @@ impl Scene {
         self.mtris.clear();
         self.mgpu.clear();
         self.mbatches.clear();
+        self.gdraws.clear();
         if !self.active {
             return;
         }
@@ -2342,7 +2385,7 @@ impl Scene {
         if self.gl && self.globe.is_none() && self.planets.is_empty() && self.stars.is_empty() {
             self.render_gl(w, h, true);
             if self.unified {
-                out.scene_layer3d(0, if self.split_through { self.through_from() } else { self.tris.len() }, !self.ptris.is_empty(), !self.btris.is_empty() || !self.mtris.is_empty() || !self.mgpu.is_empty() || !self.cloudv.is_empty());
+                out.scene_layer3d(0, if self.split_through { self.through_from() } else { self.tris.len() }, !self.ptris.is_empty(), !self.btris.is_empty() || !self.mtris.is_empty() || !self.mgpu.is_empty() || !self.gdraws.is_empty() || !self.cloudv.is_empty());
             }
             self.render_splats(out, w, h);
             return;
@@ -2409,7 +2452,7 @@ impl Scene {
         if self.gl && self.unified {
             // the objects in front of the sky, the globes and the stars, depth-tested
             self.render_gl(w, h, false);
-            out.scene_layer3d(0, if self.split_through { self.through_from() } else { self.tris.len() }, !self.ptris.is_empty(), !self.btris.is_empty() || !self.mtris.is_empty() || !self.mgpu.is_empty() || !self.cloudv.is_empty());
+            out.scene_layer3d(0, if self.split_through { self.through_from() } else { self.tris.len() }, !self.ptris.is_empty(), !self.btris.is_empty() || !self.mtris.is_empty() || !self.mgpu.is_empty() || !self.gdraws.is_empty() || !self.cloudv.is_empty());
             self.render_splats(out, w, h);
             return;
         }
@@ -2894,6 +2937,7 @@ impl Scene {
         self.mtris.clear();
         self.mgpu.clear();
         self.mbatches.clear();
+        self.gdraws.clear();
         if !self.active || self.globe.is_some() || !self.planets.is_empty() || !self.stars.is_empty() {
             return;
         }
@@ -2902,6 +2946,173 @@ impl Scene {
         self.eye = Some(eye);
         self.render_gl(w, h, true);
         self.eye = None;
+    }
+
+    /// Whether the object is drawn on the GPU (`gdraws`) rather than face by face.
+    fn on_gpu(&self, o: &Obj, phong: bool) -> bool {
+        self.gpu_ok && o.visible && o.opacity >= 1.0 && o.label.is_none() && o.puffs.is_empty() && o.burst.is_none() && o.splats.is_none()
+            && !o.mesh.faces.is_empty() && !(self.blur_ok && o.blur > 0.0)
+            // (a flat screen's smooth meshes are lit per pixel: `ptris`)
+            && !(phong && o.smooth && o.mesh.horizon.len() != o.mesh.verts.len())
+    }
+
+    /// The ball round the object's mesh in its own units (kept while the mesh is).
+    fn obj_ball(o: &Obj) -> (V3, f64) {
+        let b = o.gball.get();
+        if b.0 == o.gen {
+            return (b.1, b.2);
+        }
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for p in o.mesh.verts.iter() {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        let c = if o.mesh.verts.is_empty() { [0.0; 3] } else { mul(add(lo, hi), 0.5) };
+        let r = o.mesh.verts.iter().map(|p| { let d = sub(*p, c); dot(d, d) }).fold(0.0, f64::max).sqrt();
+        o.gball.set((o.gen, c, r));
+        (c, r)
+    }
+
+    /// The object's corners as the GPU takes them (gpu.rs `GSTRIDE`), three a
+    /// triangle, the back faces of a double mesh as triangles of their own;
+    /// kept while what they come from stays.
+    fn gpu_mesh(&self, o: &Obj, hook: bool, lin: &[V3; 3]) -> Rc<GMesh> {
+        let smooth = o.smooth;
+        let sunl = self.lights.iter().filter(|l| l.kind == "directional").max_by(|a, b| a.intensity.partial_cmp(&b.intensity).unwrap_or(std::cmp::Ordering::Equal)).map(|l| norm(l.pos));
+        // a smooth baked mesh's own shadow depends on its turn and the sun's way
+        let shadow = smooth && sunl.is_some() && o.mesh.horizon.len() == o.mesh.verts.len();
+        let mut key = vec![o.gen as f64, o.color[0], o.color[1], o.color[2], o.emissive as u8 as f64, smooth as u8 as f64, o.double as u8 as f64, hook as u8 as f64,
+            o.mesh.tint.iter().fold(o.mesh.tint.len() as f64, |a, t| a + t[0] + 2.0 * t[1] + 3.0 * t[2]), o.mesh.cols.len() as f64, o.mesh.glow.len() as f64, o.mesh.uvs.len() as f64];
+        if shadow {
+            let l = sunl.unwrap();
+            key.extend_from_slice(&[o.rot[0], o.rot[1], o.rot[2], o.wy, o.scale[0], o.scale[1], o.scale[2], l[0], l[1], l[2]]);
+        }
+        let mut kept = o.gmeshes.borrow_mut();
+        if let Some(i) = kept.iter().position(|k| k.0 == key) {
+            let m = kept.remove(i);
+            let r = m.1.clone();
+            kept.insert(0, m);
+            return r;
+        }
+        let v = &o.mesh.verts;
+        let nv = v.len();
+        // smooth: a normal (area-weighted, in the object's units: the cofactors
+        // turn it as the world's would be) and a colour a corner
+        let (mut vn, mut vc) = (Vec::new(), Vec::new());
+        if smooth {
+            vn = vec![[0.0; 3]; nv];
+            vc = vec![[0.0; 3]; nv];
+            let mut cnt = vec![0.0f64; nv];
+            for (fi, face) in o.mesh.faces.iter().enumerate() {
+                let a = v[face[0]];
+                let n = cross(sub(v[face[1]], a), sub(v[face[face.len() - 1]], a));
+                let (fc, _) = o.mesh.face_paint(fi, o.color, o.emissive);
+                for &i in face.iter() {
+                    vn[i] = add(vn[i], n);
+                    vc[i] = add(vc[i], fc);
+                    cnt[i] += 1.0;
+                }
+            }
+            for i in 0..nv {
+                if cnt[i] > 0.0 {
+                    vc[i] = mul(vc[i], 1.0 / cnt[i]);
+                }
+            }
+        }
+        let vsun: Vec<f64> = if shadow {
+            let l = sunl.unwrap();
+            let (yv, xv) = (norm(lin[1]), norm(lin[0]));
+            v.iter().zip(o.mesh.horizon.iter()).map(|(p, h)| horizon_light(h, norm(mat_apply(lin, *p)), yv, xv, l)).collect()
+        } else {
+            Vec::new()
+        };
+        let mut data: Vec<f32> = Vec::with_capacity(o.mesh.faces.len() * 3 * GSTRIDE * if o.double { 2 } else { 1 });
+        for back in [false, true] {
+            if back && !o.double {
+                break;
+            }
+            let flip = if back { -1.0 } else { 1.0 };
+            for (fi, face) in o.mesh.faces.iter().enumerate() {
+                if face.len() < 3 {
+                    continue;
+                }
+                let a = v[face[0]];
+                let fnrm = cross(sub(v[face[1]], a), sub(v[face[face.len() - 1]], a));
+                let centre = mul(face.iter().fold([0.0; 3], |c, &i| add(c, v[i])), 1.0 / face.len() as f64);
+                let (fc, unlit) = o.mesh.face_paint(fi, o.color, o.emissive);
+                let corner = |i: usize| -> [f32; GSTRIDE] {
+                    // (as render_gl: a smooth corner lit where it is; a flat face lit
+                    // at its middle, one colour, unless a hook lights it per pixel)
+                    let (n, lp, col) = if smooth && (!unlit || hook) {
+                        (vn[i], v[i], vc[i])
+                    } else if hook {
+                        (fnrm, v[i], fc)
+                    } else {
+                        (fnrm, centre, fc)
+                    };
+                    let n = mul(n, flip);
+                    let uv = o.mesh.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
+                    let sun = if smooth { vsun.get(i).copied().unwrap_or(1.0) } else { 1.0 };
+                    let p = v[i];
+                    [p[0] as f32, p[1] as f32, p[2] as f32, n[0] as f32, n[1] as f32, n[2] as f32, lp[0] as f32, lp[1] as f32, lp[2] as f32,
+                     col[0] as f32, col[1] as f32, col[2] as f32, uv[0], uv[1], sun as f32, if unlit { 1.0 } else { 0.0 }]
+                };
+                for k in 1..face.len() - 1 {
+                    let tri = if back { [face[0], face[k + 1], face[k]] } else { [face[0], face[k], face[k + 1]] };
+                    for i in tri {
+                        data.extend_from_slice(&corner(i));
+                    }
+                }
+            }
+        }
+        let m = Rc::new(GMesh { id: next_gen(), data });
+        kept.insert(0, (key, m.clone()));
+        // (the levels of detail it swaps between, and a little more)
+        kept.truncate(o.forms.len().max(1) + 1);
+        m
+    }
+
+    /// What the frame's GPU draws share (`genv`).
+    fn gpu_env(&self, cam: V3, r: V3, u: V3, f: V3, focal: f64, cx: f64, cy: f64, dn: f64, df: f64) -> Vec<f32> {
+        let mut v: Vec<f64> = Vec::with_capacity(GENV);
+        v.extend_from_slice(&r);
+        v.extend_from_slice(&u);
+        v.extend_from_slice(&f);
+        v.extend_from_slice(&[focal, cx, cy, dn, df]);
+        match self.fog {
+            Some((near, far)) => v.extend_from_slice(&[1.0, near, far]),
+            None => v.extend_from_slice(&[0.0, 0.0, 0.0]),
+        }
+        v.extend_from_slice(&self.fog_color);
+        let nl = self.lights.len().min(GLIGHTS);
+        v.push(nl as f64);
+        v.resize(GHEAD, 0.0);
+        for l in self.lights.iter().take(nl) {
+            let (kind, pos) = match l.kind.as_str() {
+                "ambient" => (0.0, [0.0; 3]),
+                "directional" => (1.0, norm(l.pos)),
+                "env" => (3.0, norm(l.pos)),
+                // a lamp: its place from the eye (exact far from the origin too)
+                _ => (2.0, sub(l.pos, cam)),
+            };
+            let (cone, dir, cos) = match l.cone {
+                Some((d, c)) => (1.0, d, c),
+                None => (0.0, [0.0; 3], 0.0),
+            };
+            v.extend_from_slice(&pos);
+            v.push(kind);
+            v.extend_from_slice(&l.color);
+            v.push(l.intensity);
+            v.extend_from_slice(&[l.range, cos, cone, 0.0]);
+            v.extend_from_slice(&dir);
+            v.push(0.0);
+            v.extend_from_slice(&l.sky);
+            v.push(0.0);
+        }
+        v.resize(GENV, 0.0);
+        v.iter().map(|x| *x as f32).collect()
     }
 
     /// The scene as depth-tested triangles into `self.tris` (see `tris`).
@@ -2973,15 +3184,28 @@ impl Scene {
             let d = sub(p, cam);
             [dot(d, r), dot(d, u), dot(d, f)]
         };
-        // the objects' corners in the world: kept from the last time unless the object moved or changed
-        for o in self.objs.iter_mut() {
-            o.refresh_cache();
+        // the objects drawn on the GPU (`gdraws`): their matrices and balls in the world
+        let gpu_lights = self.gpu_ok && self.lights.len() <= GLIGHTS;
+        let gobj: Vec<Option<([V3; 3], [V3; 3], V3, f64)>> = self.objs.iter().map(|o| {
+            if !(gpu_lights && self.on_gpu(o, phong)) {
+                return None;
+            }
+            let (lin, nrm) = obj_matrix(o);
+            let (c, rad) = Self::obj_ball(o);
+            let k = o.scale[0].abs().max(o.scale[1].abs()).max(o.scale[2].abs());
+            Some((lin, nrm, add(mat_apply(&lin, c), o.pos), rad * k))
+        }).collect();
+        // the other objects' corners in the world: kept from the last time unless the object moved or changed
+        for (o, g) in self.objs.iter_mut().zip(gobj.iter()) {
+            if g.is_none() {
+                o.refresh_cache();
+            }
         }
         let empty: Vec<V3> = Vec::new();
         // how fast the clearest colour fades in the water (1/m), for leaving out what is too far to see
         let water_k = self.water.as_ref().map(|w| (0..3).map(|i| w.absorb[i] + w.scatter).fold(f64::MAX, f64::min)).filter(|k| *k > 1e-3);
-        let worlds: Vec<&Vec<V3>> = self.objs.iter().map(|o| {
-            if !o.visible || o.opacity <= 0.0 {
+        let worlds: Vec<&Vec<V3>> = self.objs.iter().zip(gobj.iter()).map(|(o, g)| {
+            if !o.visible || o.opacity <= 0.0 || g.is_some() {
                 return &empty;
             }
             o.cache.as_ref().map_or(&empty, |c| &c.world)
@@ -3000,7 +3224,30 @@ impl Scene {
                 }
             }
         }
+        for (o, g) in self.objs.iter().zip(gobj.iter()) {
+            let Some((lin, _, c, rad)) = g else { continue };
+            let cz = to_view(*c)[2];
+            if cz - rad >= near {
+                zmin = zmin.min(cz - rad);
+                zmax = zmax.max(cz + rad);
+            } else if cz + rad >= near {
+                // round the eye or the near plane (a wall, the sea floor): its corners' own depths
+                let a = [dot(lin[0], f), dot(lin[1], f), dot(lin[2], f)];
+                let b = dot(sub(o.pos, cam), f);
+                for v in o.mesh.verts.iter() {
+                    let z = v[0] * a[0] + v[1] * a[1] + v[2] * a[2] + b;
+                    if z >= near {
+                        zmin = zmin.min(z);
+                        zmax = zmax.max(z);
+                    }
+                }
+            }
+        }
         let (dn, df) = if zmin <= zmax { let dn = (zmin * 0.9).max(near); (dn, (zmax * 1.1).max(dn * 1.01)) } else { (0.2, 2000.0) };
+        // kept steady from frame to frame and between the eyes, so that the
+        // depth of a surface does not round differently each frame
+        let (dn, df) = steady_range(self.depth_range, dn, df);
+        self.depth_range = (dn, df);
         let depth = |z: f64| ((1.0 / dn - 1.0 / z.max(dn)) / (1.0 / dn - 1.0 / df)).clamp(0.0, 1.0);
         // clip against the near plane, project; corners as (x, y, view z)
         let project = |v: &[V3]| -> Vec<V3> {
@@ -3089,8 +3336,59 @@ impl Scene {
         let mut glow: Vec<(f64, Vec<V3>, V3, bool)> = Vec::new();
         // burst sparks: added triangles, a colour a corner (no order needed)
         let mut sparks: Vec<f32> = Vec::new();
-        for (o, world) in self.objs.iter().zip(worlds.iter()) {
+        let mut gdraws: Vec<GDraw> = Vec::new();
+        // a ball wholly outside the view (behind the eye or past an edge of the
+        // picture), or under water so far off that the water has taken all of its
+        // light (under a thousandth left in every colour, the water's own glow in its place)
+        let unseen = |centre: V3, radius: f64, wsurf: bool| -> bool {
+            let c = to_view(centre);
+            let rad = radius * 1.01 + 1e-6;
+            let out = |a: f64, b: f64| a / (1.0 + b * b).sqrt() > rad;
+            let (l, rr, t, bt) = (cx / focal, (w - cx) / focal, cy / focal, (h - cy) / focal);
+            if c[2] + rad < near || out(c[0] - rr * c[2], rr) || out(-c[0] - l * c[2], l) || out(c[1] - t * c[2], t) || out(-c[1] - bt * c[2], bt) {
+                return true;
+            }
+            if let (Some(k), false) = (water_k, wsurf) {
+                if (dot(c, c).sqrt() - rad) * k > 7.0 {
+                    return true;
+                }
+            }
+            false
+        };
+        for ((o, world), g) in self.objs.iter().zip(worlds.iter()).zip(gobj.iter()) {
             if !o.visible {
+                continue;
+            }
+            if let Some((lin, nrm, c, rad)) = g {
+                if *rad > 0.0 && unseen(*c, *rad, o.wsurf) {
+                    continue;
+                }
+                let hook = self.hooked(o);
+                let key = if self.mesh_ok && !o.shader.is_empty() { self.shader_key(&o.shader) } else { "" };
+                let t = sub(o.pos, cam);
+                let mut m = [0f32; 12];
+                let mut n = [0f32; 9];
+                for k in 0..3 {
+                    for j in 0..3 {
+                        m[k * 3 + j] = lin[k][j] as f32;
+                        n[k * 3 + j] = nrm[k][j] as f32;
+                    }
+                    m[9 + k] = t[k] as f32;
+                }
+                gdraws.push(GDraw {
+                    mesh: self.gpu_mesh(o, hook, lin),
+                    m,
+                    n,
+                    // (the water's surface seen from below: `Water::surface_color` at its corners)
+                    mat: [o.shiny as f32, o.env as f32, (o.layer.max(0) as f64 * 1.2e-5) as f32, if o.wsurf && o.smooth && self.water.is_some() { 1.0 } else { 0.0 }],
+                    hook,
+                    key: key.to_string(),
+                    uniforms: if hook { o.uniforms.clone() } else { String::new() },
+                    // (a game's hook has its picture without places too: it samples it by its own)
+                    texture: if hook { self.hook_picture(o).to_string() } else { String::new() },
+                    uv: [o.uv_scale[0] as f32, o.uv_scale[1] as f32],
+                });
+                drawn += o.mesh.faces.len();
                 continue;
             }
             // (about one step of a 16-bit depth buffer a layer, so that a
@@ -3185,21 +3483,8 @@ impl Scene {
                 Some(c) => c,
                 None => continue,
             };
-            if !o.mesh.faces.is_empty() && cache.radius > 0.0 {
-                let c = to_view(cache.centre);
-                let rad = cache.radius * 1.01 + 1e-6;
-                let out = |a: f64, b: f64| a / (1.0 + b * b).sqrt() > rad;
-                let (l, rr, t, bt) = (cx / focal, (w - cx) / focal, cy / focal, (h - cy) / focal);
-                if c[2] + rad < near || out(c[0] - rr * c[2], rr) || out(-c[0] - l * c[2], l) || out(c[1] - t * c[2], t) || out(-c[1] - bt * c[2], bt) {
-                    continue;
-                }
-                // under water: so far off that the water has taken all of its light
-                // (under a thousandth left in every colour, the water's own glow in its place)
-                if let (Some(k), false) = (water_k, o.wsurf) {
-                    if (dot(c, c).sqrt() - rad) * k > 7.0 {
-                        continue;
-                    }
-                }
+            if !o.mesh.faces.is_empty() && cache.radius > 0.0 && unseen(cache.centre, cache.radius, o.wsurf) {
+                continue;
             }
             // A hooked smooth mesh under plain light (ambient and directional only, or unlit; no
             // glint, mirror, fog or water): its corners are kept on the GPU in the
@@ -3694,7 +3979,9 @@ impl Scene {
         self.tris = tris;
         self.ptris = ptris;
         self.plights = plights;
-        self.menv = if mtris.is_empty() && self.mgpu.is_empty() { Vec::new() } else { self.mesh_env(cam) };
+        self.menv = if mtris.is_empty() && gdraws.is_empty() && self.mgpu.is_empty() { Vec::new() } else { self.mesh_env(cam) };
+        self.genv = if gdraws.is_empty() { Vec::new() } else { self.gpu_env(cam, r, u, f, focal, cx, cy, dn, df) };
+        self.gdraws = gdraws;
         self.mtris = mtris;
         self.mbatches = mbatches;
     }
@@ -3732,6 +4019,34 @@ fn turned(o: &Obj, v: V3) -> V3 {
     add(p, o.pos)
 }
 
+/// An object's turn alone (as `turned`, without its size and place).
+fn rotated(o: &Obj, v: V3) -> V3 {
+    let (sx, cx) = o.rot[0].sin_cos();
+    let (sy, cy) = o.rot[1].sin_cos();
+    let (sz, cz) = o.rot[2].sin_cos();
+    let (sw, cw) = o.wy.sin_cos();
+    let p = [v[0] * cz - v[1] * sz, v[0] * sz + v[1] * cz, v[2]];
+    let p = [p[0] * cy + p[2] * sy, p[1], -p[0] * sy + p[2] * cy];
+    let p = [p[0], p[1] * cx - p[2] * sx, p[1] * sx + p[2] * cx];
+    if o.wy != 0.0 { [p[0] * cw + p[2] * sw, p[1], -p[0] * sw + p[2] * cw] } else { p }
+}
+
+/// An object's own units to the world (`turned`) as three columns, and its
+/// normals' matrix: the columns' cofactors (det × inverse transposed), so that
+/// a face's normal goes as the cross product of its turned edges does, for
+/// any size, a mirrored one too.
+fn obj_matrix(o: &Obj) -> ([V3; 3], [V3; 3]) {
+    let e = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let r = [rotated(o, e[0]), rotated(o, e[1]), rotated(o, e[2])];
+    let s = o.scale;
+    let cof = [s[1] * s[2], s[0] * s[2], s[0] * s[1]];
+    ([mul(r[0], s[0]), mul(r[1], s[1]), mul(r[2], s[2])], [mul(r[0], cof[0]), mul(r[1], cof[1]), mul(r[2], cof[2])])
+}
+
+fn mat_apply(m: &[V3; 3], v: V3) -> V3 {
+    add(add(mul(m[0], v[0]), mul(m[1], v[1])), mul(m[2], v[2]))
+}
+
 /// The colour quantized to 0..255 channels, so that close shades merge.
 pub(crate) fn q(c: V3) -> [u8; 3] {
     [(c[0].clamp(0.0, 1.0) * 255.0).round() as u8, (c[1].clamp(0.0, 1.0) * 255.0).round() as u8, (c[2].clamp(0.0, 1.0) * 255.0).round() as u8]
@@ -3761,6 +4076,29 @@ pub(crate) fn grow(pts: Vec<f32>) -> Vec<f32> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod steady_range_tests {
+    use super::steady_range;
+
+    #[test]
+    fn the_depth_range_stays_while_the_view_moves_a_little() {
+        let r = steady_range((0.0, 0.0), 0.3, 40.0);
+        assert_eq!(r, (0.25, 64.0));
+        // the nearest corner and the farthest wander a little: the same range
+        for (n, f) in [(0.27, 41.0), (0.31, 35.0), (0.9, 60.0), (0.26, 17.0)] {
+            assert_eq!(steady_range(r, n, f), r);
+        }
+        // something comes closer than the range, or the far end grows past it
+        assert_eq!(steady_range(r, 0.2, 40.0), (0.125, 64.0));
+        assert_eq!(steady_range(r, 0.3, 70.0), (0.25, 128.0));
+        // the view opens far beyond: a new range
+        assert_eq!(steady_range(r, 2.0, 40.0), (2.0, 64.0));
+        // Solar Pilot's ship close by: the range still reaches it
+        let (n, _) = steady_range((0.0, 0.0), 0.036, 1e8);
+        assert!(n <= 0.036 && n > 0.036 / 2.0);
+    }
 }
 
 #[cfg(test)]
@@ -3915,6 +4253,46 @@ mod mesh_tests {
             assert!(c[3] > 0.0, "{:?}", c);
             assert!(c[5].abs() < 1e-4 && c[4].abs() <= 5.001 && c[6] < 0.5, "{:?}", c);
         }
+    }
+
+    #[test]
+    fn solid_meshes_go_to_the_gpu_placed_from_the_eye() {
+        let mut sc = Scene::new();
+        // far from the origin (Solar Pilot's real scale): the matrix is from the eye
+        sc.command("camera", &rg_core::json::parse(r#"{ "x": 1e7, "y": 0, "z": 10, "lookAt": [1e7, 0, 0] }"#));
+        sc.command("light", &rg_core::json::parse(r#"{ "id": "amb", "type": "ambient", "intensity": 0.4 }"#));
+        sc.command("add", &rg_core::json::parse(r##"{ "id": "b", "shape": "box", "size": [1, 1, 1], "x": 10000001, "y": 0.5, "z": 0, "sx": 2, "color": "#ff0000" }"##));
+        sc.command("add", &rg_core::json::parse(r##"{ "id": "leaf", "shape": "mesh", "double": true, "verts": [0,0,0, 1,0,0, 0,1,0], "tris": [0,1,2], "x": 1e7 }"##));
+        sc.command("add", &rg_core::json::parse(r##"{ "id": "glass", "shape": "box", "size": [1, 1, 1], "x": 1e7, "z": 2, "opacity": 0.5 }"##));
+        sc.gl = true;
+        sc.mesh_ok = true;
+        sc.gpu_ok = true;
+        let mut out = DrawStream::new();
+        sc.render(&mut out, 400.0, 400.0);
+        assert_eq!(sc.gdraws.len(), 2, "the box and the leaf; the see-through box stays on the CPU");
+        assert!(!sc.tris.is_empty());
+        let b = &sc.gdraws[0];
+        // 6 faces of 2 triangles; the place from the eye exact; x doubled by sx
+        assert_eq!(b.mesh.data.len(), 12 * 3 * GSTRIDE);
+        assert_eq!(&b.m[9..12], &[1.0, 0.5, -10.0]);
+        assert_eq!(b.m[0], 2.0);
+        assert_eq!(&b.n[0..3], &[1.0, 0.0, 0.0]);
+        assert_eq!(&b.n[3..6], &[0.0, 2.0, 0.0]);
+        // a double face brings its back as a triangle of its own, the normal turned round
+        let l = &sc.gdraws[1].mesh.data;
+        assert_eq!(l.len(), 2 * 3 * GSTRIDE);
+        assert!(l[5] > 0.0 && l[3 * GSTRIDE + 5] < 0.0);
+        assert_eq!(sc.genv.len(), GENV);
+        assert_eq!(sc.genv[20], sc.lights.len() as f32);
+        // the next frame: the same corners on the GPU, not made again
+        let id = b.mesh.id;
+        sc.command("set", &rg_core::json::parse(r#"{ "id": "b", "ry": 0.5 }"#));
+        sc.render(&mut out, 400.0, 400.0);
+        assert_eq!(sc.gdraws[0].mesh.id, id);
+        // a look away from it: left out
+        sc.command("camera", &rg_core::json::parse(r#"{ "x": 1e7, "y": 0, "z": 10, "lookAt": [1e7, 0, 20] }"#));
+        sc.render(&mut out, 400.0, 400.0);
+        assert!(sc.gdraws.is_empty());
     }
 
     #[test]

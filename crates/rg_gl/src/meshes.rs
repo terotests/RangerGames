@@ -13,8 +13,16 @@
 //! `mesh/mesh_gpu.vs` (the back faces culled by GL). A batch or a kept mesh with a
 //! picture (rg.three `texture`) has it bound as `rg_tex`, repeating, with
 //! mipmaps.
+//!
+//! Meshes drawn on the GPU (rg_shader gpu.rs, scene3d.rs `gdraws`): each
+//! mesh's corners go into a buffer once (let go when the engine lets the
+//! mesh go, or no frame has used it for a while), and each object is one
+//! draw with its matrix; `shaders/mesh/gmesh.vs` lights and projects the
+//! corners, with the hook's mesh.fs or plain.fs after it. Back faces are
+//! culled (a double mesh brings its back faces as triangles of their own).
 
 use crate::gl;
+use rg_shader::gpu::{GDraw, GHEAD, GLIGHT, GLIGHTS, GSTRIDE};
 use std::collections::HashMap;
 
 /// Floats a corner (scene3d.rs `MSTRIDE`).
@@ -71,6 +79,35 @@ struct Prog {
     g: Vec<i32>,
 }
 
+/// A program for meshes on the GPU: gmesh.vs with a hook's mesh.fs or plain.fs.
+struct GProg {
+    id: u32,
+    xf: i32,
+    tex: i32,
+    textured: i32,
+    env: Vec<i32>,
+    u: HashMap<String, i32>,
+    /// rg_m0 rg_m1 rg_m2 rg_mt rg_n0 rg_n1 rg_n2 rg_mat rg_uvk
+    obj: [i32; 9],
+    /// rg_vr rg_vu rg_vf rg_proj rg_depth rg_fog rg_fogc rg_l rg_nl
+    frame: [i32; 9],
+}
+
+/// A mesh's corners on the GPU.
+struct GBuf {
+    vao: u32,
+    vbo: u32,
+    count: i32,
+    /// the last `draw` that used it
+    used: u64,
+    /// the engine's mesh: once the engine has let it go (an object removed, a
+    /// mesh made anew each frame), so does the GPU
+    mesh: std::rc::Weak<rg_shader::gpu::GMesh>,
+}
+
+/// Draws a buffer may go unused before it is let go (two a frame in VR: ~5 s).
+const KEEP: u64 = 720;
+
 /// One frame's hooked meshes and the programs compiled for them.
 #[derive(Default)]
 pub struct Meshes {
@@ -88,6 +125,13 @@ pub struct Meshes {
     pub sent: usize,
     /// pictures set up for meshes (repeat, mipmaps): path and texture
     prepared: HashMap<String, u32>,
+    /// the frame's (the eye's) meshes on the GPU and what they share (gpu.rs `GENV`)
+    gdraws: Vec<GDraw>,
+    genv: Vec<f32>,
+    /// by "plain" or "hook:" + rg_shader key; None: it did not compile
+    gprogs: HashMap<String, Option<GProg>>,
+    gbufs: HashMap<u64, GBuf>,
+    calls_made: u64,
 }
 
 fn compile(vs_path: &str, fs_path: &str) -> Result<u32, String> {
@@ -142,8 +186,16 @@ impl Meshes {
         self.gpu.extend_from_slice(meshes);
     }
 
+    /// The frame's (or the eye's) meshes on the GPU: scene3d.rs `gdraws` and `genv`.
+    pub fn set_gdraws(&mut self, draws: &[GDraw], genv: &[f32]) {
+        self.gdraws.clear();
+        self.gdraws.extend_from_slice(draws);
+        self.genv.clear();
+        self.genv.extend_from_slice(genv);
+    }
+
     pub fn is_empty(&self) -> bool {
-        (self.tris.len() < STRIDE * 3 || self.batches.is_empty()) && self.gpu.is_empty()
+        (self.tris.len() < STRIDE * 3 || self.batches.is_empty()) && self.gpu.is_empty() && self.gdraws.is_empty()
     }
 
     /// The GL context was lost: forget every handle.
@@ -151,6 +203,8 @@ impl Meshes {
         self.progs.clear();
         self.kept.clear();
         self.prepared.clear();
+        self.gprogs.clear();
+        self.gbufs.clear();
         self.vao = 0;
         self.vbo = 0;
     }
@@ -307,10 +361,163 @@ impl Meshes {
         calls
     }
 
+    /// Meshes kept on the GPU (buffers) and their corners, for stats.
+    pub fn gpu_kept(&self) -> (usize, usize) {
+        (self.gbufs.len(), self.gbufs.values().map(|b| b.count as usize).sum())
+    }
+
+    fn gprog(&mut self, key: &str) -> Option<&GProg> {
+        if !self.gprogs.contains_key(key) {
+            let fs = match key.strip_prefix("hook:") {
+                Some("") => "mesh/mesh.fs".to_string(),
+                Some(k) => format!("game:{}", k),
+                None => "mesh/plain.fs".to_string(),
+            };
+            let made = match compile("mesh/gmesh.vs", &fs) {
+                Ok(id) => {
+                    let loc = |n: &str| gl::uniform_location(id, n);
+                    let env = ENV.iter().map(|(name, _)| loc(name)).collect();
+                    let obj = ["rg_m0", "rg_m1", "rg_m2", "rg_mt", "rg_n0", "rg_n1", "rg_n2", "rg_mat", "rg_uvk"].map(loc);
+                    let frame = ["rg_vr", "rg_vu", "rg_vf", "rg_proj", "rg_depth", "rg_fog", "rg_fogc", "rg_l", "rg_nl"].map(loc);
+                    Some(GProg { id, xf: loc("xf"), tex: loc("rg_tex"), textured: loc("rg_textured"), env, u: HashMap::new(), obj, frame })
+                }
+                Err(e) => {
+                    rg_shader::report(&e);
+                    None
+                }
+            };
+            self.gprogs.insert(key.to_string(), made);
+        }
+        self.gprogs.get(key).and_then(|p| p.as_ref())
+    }
+
+    /// Binds a batch's picture (set up once: repeat, mipmaps) and tells the
+    /// program whether there is one.
+    fn bind_picture(&mut self, pic: &str, pics: &HashMap<String, u32>, texl: i32, texdl: i32) {
+        let tex = if pic.is_empty() { None } else { pics.get(pic).copied() };
+        if let Some(t) = tex {
+            gl::active_texture(gl::TEXTURE0);
+            gl::bind_texture(gl::TEXTURE_2D, t);
+            if self.prepared.get(pic) != Some(&t) {
+                gl::tex_parameter(gl::TEXTURE_WRAP_S, gl::REPEAT);
+                gl::tex_parameter(gl::TEXTURE_WRAP_T, gl::REPEAT);
+                gl::tex_parameter(gl::TEXTURE_MIN_FILTER, gl::LINEAR_MIPMAP_LINEAR);
+                gl::generate_mipmap(gl::TEXTURE_2D);
+                self.prepared.insert(pic.to_string(), t);
+            }
+            gl::uniform1i(texl, 0);
+        }
+        gl::uniform1f(texdl, if tex.is_some() { 1.0 } else { 0.0 });
+    }
+
+    /// The meshes on the GPU (see the module's doc); returns the draw calls.
+    fn draw_gdraws(&mut self, xf: [f32; 4], pics: &HashMap<String, u32>) -> u32 {
+        if self.gdraws.is_empty() || self.genv.len() < GHEAD {
+            return 0;
+        }
+        self.calls_made += 1;
+        let now = self.calls_made;
+        let draws = std::mem::take(&mut self.gdraws);
+        let genv = std::mem::take(&mut self.genv);
+        let env = std::mem::take(&mut self.env);
+        let nl = (genv[20] as usize).min(GLIGHTS).min((genv.len() - GHEAD) / GLIGHT);
+        gl::enable(gl::CULL_FACE);
+        let mut calls = 0;
+        // (the programs whose frame uniforms are set in this call)
+        let mut ready: Vec<String> = Vec::new();
+        for d in draws.iter() {
+            let buf = self.gbufs.entry(d.mesh.id).or_insert_with(|| {
+                let vao = gl::create_vertex_array();
+                gl::bind_vertex_array(vao);
+                let vbo = gl::create_buffer();
+                gl::bind_buffer(gl::ARRAY_BUFFER, vbo);
+                let n = d.mesh.data.len() / GSTRIDE * GSTRIDE;
+                let b = unsafe { std::slice::from_raw_parts(d.mesh.data.as_ptr() as *const u8, n * 4) };
+                gl::buffer_data(gl::ARRAY_BUFFER, b, gl::STATIC_DRAW);
+                // place | normal | light's point | colour | uv | sun, unlit
+                for (i, size, off) in [(0u32, 3, 0usize), (1, 3, 12), (2, 3, 24), (3, 3, 36), (4, 2, 48), (5, 2, 56)] {
+                    gl::enable_attrib(i);
+                    gl::attrib_pointer(i, size, gl::FLOAT, false, (GSTRIDE * 4) as i32, off);
+                }
+                GBuf { vao, vbo, count: (n / GSTRIDE) as i32, used: 0, mesh: std::rc::Rc::downgrade(&d.mesh) }
+            });
+            buf.used = now;
+            let (vao, count) = (buf.vao, buf.count);
+            if count == 0 {
+                continue;
+            }
+            let mut key = if d.hook { format!("hook:{}", d.key) } else { "plain".to_string() };
+            if self.gprog(&key).is_none() && d.hook {
+                // the game's hook did not compile: the engine's own
+                key = "hook:".to_string();
+            }
+            let Some(p) = self.gprog(&key) else { continue };
+            let (id, xfl, texl, texdl, obj, fr, locs) = (p.id, p.xf, p.tex, p.textured, p.obj, p.frame, p.env.clone());
+            gl::use_program(id);
+            if !ready.contains(&key) {
+                ready.push(key.clone());
+                gl::uniform4f(xfl, xf[0], xf[1], xf[2], xf[3]);
+                for k in 0..3 {
+                    gl::uniformn(fr[k], &genv[k * 3..k * 3 + 3]);
+                }
+                gl::uniform4f(fr[3], genv[9], genv[10], genv[11], 0.0);
+                gl::uniform4f(fr[4], genv[12], genv[13], 0.0, 0.0);
+                gl::uniform4f(fr[5], genv[14], genv[15], genv[16], 0.0);
+                gl::uniformn(fr[6], &genv[17..20]);
+                if nl > 0 {
+                    gl::uniform4fv(fr[7], &genv[GHEAD..GHEAD + nl * GLIGHT]);
+                }
+                gl::uniform1i(fr[8], nl as i32);
+                let mut at = 0;
+                for ((_, size), l) in ENV.iter().zip(locs.iter()) {
+                    if at + size <= env.len() {
+                        gl::uniformn(*l, &env[at..at + size]);
+                    }
+                    at += size;
+                }
+            }
+            for k in 0..4 {
+                gl::uniformn(obj[k], &d.m[k * 3..k * 3 + 3]);
+            }
+            for k in 0..3 {
+                gl::uniformn(obj[4 + k], &d.n[k * 3..k * 3 + 3]);
+            }
+            gl::uniform4f(obj[7], d.mat[0], d.mat[1], d.mat[2], d.mat[3]);
+            gl::uniformn(obj[8], &d.uv);
+            if d.hook {
+                self.bind_picture(&d.texture, pics, texl, texdl);
+                for (name, nums) in parse_uniforms(&d.uniforms) {
+                    let p = self.gprogs.get_mut(&key).and_then(|p| p.as_mut()).unwrap();
+                    let l = *p.u.entry(name.to_string()).or_insert_with(|| gl::uniform_location(id, &format!("u_{}", name)));
+                    gl::uniformn(l, &nums);
+                }
+            }
+            gl::bind_vertex_array(vao);
+            gl::draw_arrays(gl::TRIANGLES, 0, count);
+            calls += 1;
+        }
+        gl::disable(gl::CULL_FACE);
+        // (nothing of ours left bound for what is drawn next: the panel, the 2D view)
+        gl::bind_vertex_array(0);
+        gl::bind_buffer(gl::ARRAY_BUFFER, 0);
+        // meshes the engine let go, or no frame has drawn for a while: off the GPU
+        self.gdraws = draws;
+        let old: Vec<u64> = self.gbufs.iter().filter(|(_, b)| b.used + KEEP < now || b.mesh.strong_count() == 0).map(|(k, _)| *k).collect();
+        for k in old {
+            if let Some(b) = self.gbufs.remove(&k) {
+                gl::delete_buffer(b.vbo);
+                gl::delete_vertex_array(b.vao);
+            }
+        }
+        self.genv = genv;
+        self.env = env;
+        calls
+    }
+
     /// The pictures this frame's batches use (each once).
     pub fn pictures(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for p in self.batches.iter().map(|b| &b.4).chain(self.gpu.iter().map(|g| &g.7)) {
+        for p in self.batches.iter().map(|b| &b.4).chain(self.gpu.iter().map(|g| &g.7)).chain(self.gdraws.iter().filter(|d| d.hook).map(|d| &d.texture)) {
             if !p.is_empty() && !out.contains(p) {
                 out.push(p.clone());
             }
@@ -326,8 +533,8 @@ impl Meshes {
         if self.is_empty() {
             return 0;
         }
+        let mut calls = self.draw_gdraws(xf, pics);
         let env = std::mem::take(&mut self.env);
-        let mut calls = 0;
         if self.tris.len() >= STRIDE * 3 && !self.batches.is_empty() {
             if self.vao == 0 {
                 self.vao = gl::create_vertex_array();
@@ -428,5 +635,25 @@ mod tests {
             m.draw([1.0; 4], &HashMap::new());
         }
         assert!(m.kept.contains_key(&7) && !m.kept.contains_key(&8));
+    }
+
+    #[test]
+    fn gpu_meshes_stay_while_the_engine_keeps_them() {
+        use rg_shader::gpu::{GDraw, GMesh, GENV};
+        use std::rc::Rc;
+        let mut m = Meshes::default();
+        let draw = |mesh: &Rc<GMesh>| GDraw { mesh: mesh.clone(), m: [0.0; 12], n: [0.0; 9], mat: [0.0; 4], hook: false, key: String::new(), uniforms: String::new(), texture: String::new(), uv: [1.0, 1.0] };
+        let a = Rc::new(GMesh { id: 1, data: vec![0.0; GSTRIDE * 3] });
+        let b = Rc::new(GMesh { id: 2, data: vec![0.0; GSTRIDE * 6] });
+        m.set_gdraws(&[draw(&a), draw(&b)], &[0.0; GENV]);
+        assert_eq!(m.draw([1.0; 4], &HashMap::new()), 2);
+        assert_eq!(m.gpu_kept(), (2, 9));
+        // b made anew (an animated mesh): the old one goes as soon as nobody has it
+        drop(b);
+        let c = Rc::new(GMesh { id: 3, data: vec![0.0; GSTRIDE * 6] });
+        m.set_gdraws(&[draw(&a), draw(&c)], &[0.0; GENV]);
+        assert_eq!(m.draw([1.0; 4], &HashMap::new()), 2);
+        assert_eq!(m.gpu_kept(), (2, 9));
+        assert!(m.gbufs.contains_key(&3) && !m.gbufs.contains_key(&2));
     }
 }

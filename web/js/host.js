@@ -71,6 +71,8 @@
           gh.memory = self.x.memory;
           if (self.x.rg_gl_all) {
             self.x.rg_gl_all(1);
+            // ?gpumesh=0: meshes face by face on the CPU (to compare with the GPU's)
+            if (self.x.rg_gpu_meshes && /[?&]gpumesh=0/.test(location.search)) self.x.rg_gpu_meshes(0);
             gh.canvas.style.visibility = "visible";
             if (self.xr && self.x.rg_xr_input) self.xr.caps();
           } else {
@@ -840,6 +842,8 @@
   };
 
   Host.prototype.frameTime = function (t0, nums) {
+    // rg.remote: a page that shows the game's view gets these canvases, bottom first
+    if (this.remote) this.remote.afterPaint(this.glhost ? [this.glhost.canvas, this.canvas] : [this.gl3d && this.gl3d.ok ? this.gl3d.canvas : null, this.canvas3d, this.canvas], this.view, this.dpr);
     var ms = performance.now() - t0;
     this.frameMs = this.frameMs * 0.95 + ms * 0.05;
     if (DEBUG && (this.frames++ % 15 === 0)) {
