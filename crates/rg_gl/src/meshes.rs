@@ -484,6 +484,9 @@ impl Meshes {
             calls += 1;
         }
         gl::disable(gl::CULL_FACE);
+        // (nothing of ours left bound for what is drawn next: the panel, the 2D view)
+        gl::bind_vertex_array(0);
+        gl::bind_buffer(gl::ARRAY_BUFFER, 0);
         // meshes the engine let go, or no frame has drawn for a while: off the GPU
         self.gdraws = draws;
         let old: Vec<u64> = self.gbufs.iter().filter(|(_, b)| b.used + KEEP < now || b.mesh.strong_count() == 0).map(|(k, _)| *k).collect();
