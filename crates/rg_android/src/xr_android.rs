@@ -735,8 +735,12 @@ mod quest {
             // the game's frame, as Engine.frame does it, the buzzes taken out
             // meshes on the GPU unless `adb shell setprop debug.rg.gpumesh 0` (to compare)
             let gpu_meshes = prop_int(b"debug.rg.gpumesh\0", 1) != 0;
+            // the meshes off the GPU path and why multiview is off, to the log when it changes
+            // (`adb shell setprop debug.rg.paths 1`; "[R3D] ..." lines in logcat and scripts/dev.sh)
+            let diag = prop_int(b"debug.rg.paths\0", 0) != 0;
             let mut cmds = with(|e| {
                 e.gpu_meshes = gpu_meshes;
+                e.diag_paths = diag;
                 e.xr_input(&input);
                 let _ = e.frame(dt);
                 e.take_host_commands()

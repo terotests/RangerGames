@@ -316,3 +316,55 @@ fn a_label_faces_the_viewer_in_the_flat_view_and_in_each_eye() {
     let rx = r.iter().find(|(s, _)| s == "Mars").expect("right eye").1;
     assert!(lx > rx, "the left eye sees it further right: {} {}", lx, rx);
 }
+
+// diag_paths: why a headset's eyes cannot be painted in one pass, by the
+// meshes' ids, written to the log once when it changes
+const PATHS: &str = r##"
+    rg.three("camera", { x: 0, y: 1.6, z: 4, lookAt: [0, 1.6, 0], fov: 60 });
+    rg.three("light", { id: "amb", type: "ambient", intensity: 1 });
+    rg.three("add", { id: "plain", shape: "box", size: [1, 1, 1], x: -1, y: 1.6, z: 0, color: "#ff0000" });
+    rg.three("add", { id: "bus", shape: "mesh", smooth: true, shiny: 0.5, texture: "img/p.png", x: 1, y: 1.6, z: 0,
+      verts: [-0.5,-0.5,0, 0.5,-0.5,0, 0.5,0.5,0, -0.5,0.5,0], tris: [0,1,2, 0,2,3], uvs: [0,1, 1,1, 1,0, 0,0] });
+    function view() { return <div class="s"></div>; }
+"##;
+
+#[test]
+fn diag_paths_tells_why_multiview_is_off() {
+    let mut e = Engine::new();
+    e.vfs.add_text("/games/p/game.json", r#"{ "name": "P", "width": 200, "height": 200 }"#);
+    e.vfs.add_text("/games/p/game.tsx", PATHS);
+    e.vfs.add_text("/games/p/style.css", ".s { width: 200px; height: 200px; }");
+    e.resize(200.0, 200.0);
+    e.gl3d = true;
+    e.gl_all = true;
+    e.diag_paths = true;
+    // (the host draws no GPU meshes: the textured mesh is lit on the CPU)
+    e.gpu_meshes = false;
+    e.xr_input(r#"{"event":"caps","vr":true,"always":true}"#);
+    e.start("p").unwrap();
+    let views = format!("{{{}}}", VIEWS.to_string() + r#","hands":[]"#);
+    e.xr_input(&views);
+    e.frame(16.0).unwrap();
+    e.eval("rg.xr.enter('vr', { panel: false })").unwrap();
+    for _ in 0..3 {
+        e.xr_input(&views);
+        e.frame(16.0).unwrap();
+    }
+    e.log.clear();
+    assert!(e.xr_eye_multiview(0).is_none());
+    assert!(e.xr_mv_why.contains("hooked meshes lit on the CPU: bus (shiny or env)"), "{}", e.xr_mv_why);
+    let log = e.log.join("\n");
+    assert!(log.contains("multiview: off") && log.contains("mesh=bus path=cpu-hook") && log.contains("ends-multiview"), "{}", log);
+    // the same state again: nothing more in the log
+    e.log.clear();
+    e.xr_input(&views);
+    e.frame(16.0).unwrap();
+    assert!(e.xr_eye_multiview(0).is_none());
+    assert!(!e.log.iter().any(|l| l.starts_with("[R3D]")), "{:?}", e.log);
+    // without diag_paths: the reason is still known, nothing is logged
+    e.diag_paths = false;
+    e.xr_input(&views);
+    e.frame(16.0).unwrap();
+    assert!(e.xr_eye_multiview(0).is_none());
+    assert!(e.xr_mv_why.starts_with("hooked meshes lit on the CPU"), "{}", e.xr_mv_why);
+}

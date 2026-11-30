@@ -168,6 +168,50 @@ pub(crate) fn read_frame(t: &Option<Target>, w: i32, h: i32) -> Vec<u8> {
     }
 }
 
+fn mv_frame(q: &rg_engine::XrEyeFrame) -> rg_gl::MvEyeFrame<'_> {
+    rg_gl::MvEyeFrame { units: q.units, tris: &q.tris, panel: q.panel.as_deref(), over: &q.over, gdraws: &q.gdraws, genv: &q.genv, env: &q.menv, cam: q.cam }
+}
+
+/// Two layers of a texture array drawn in one multiview pass (OVR_multiview2,
+/// one sample a pixel), as the Quest app's swapchain, and a framebuffer of
+/// each layer for reading it back.
+struct MvTarget {
+    fbo: u32,
+    layers: [u32; 2],
+    color: u32,
+    depth: u32,
+}
+
+impl MvTarget {
+    fn new(w: i32, h: i32) -> Option<MvTarget> {
+        let color = gl::create_texture_array(w, h, 2, gl::RGBA8);
+        let depth = gl::create_texture_array(w, h, 2, gl::DEPTH24_STENCIL8);
+        let attach = |base: i32, n: i32| -> (u32, bool) {
+            let f = gl::create_framebuffer();
+            gl::bind_framebuffer(f);
+            let a = gl::framebuffer_multiview(gl::COLOR_ATTACHMENT0, color, 0, base, n);
+            let b = gl::framebuffer_multiview(gl::DEPTH_STENCIL_ATTACHMENT, depth, 0, base, n);
+            (f, a && b && gl::framebuffer_ok())
+        };
+        let (fbo, a) = attach(0, 2);
+        let (l0, b) = attach(0, 1);
+        let (l1, c) = attach(1, 1);
+        gl::bind_framebuffer(0);
+        let t = MvTarget { fbo, layers: [l0, l1], color, depth };
+        if a && b && c { Some(t) } else { None }
+    }
+}
+
+impl Drop for MvTarget {
+    fn drop(&mut self) {
+        for f in [self.fbo, self.layers[0], self.layers[1]] {
+            gl::delete_framebuffer(f);
+        }
+        gl::delete_texture(self.color);
+        gl::delete_texture(self.depth);
+    }
+}
+
 impl Drop for Target {
     fn drop(&mut self) {
         gl::delete_framebuffer(self.ms_fb);
@@ -520,14 +564,110 @@ pub struct Opts {
     /// frames to time the GL frame over at the last moment
     pub bench: usize,
     pub json: bool,
+    /// a Quest's two eyes (simulated headset), painted as its app paints them, side by side
+    pub vr: bool,
+    /// print how each 3D mesh is drawn and why not on the GPU path ([R3D] lines)
+    pub paths: bool,
+}
+
+/// A Quest-like headset: each eye's field of view as OpenXR gives it
+/// (tangents left, right, up, down; the eyes mirror each other) and the eyes 64 mm apart.
+const VR_TAN: [f64; 4] = [1.0, 0.84, 0.95, 1.15];
+const VR_IPD: f64 = 0.064;
+
+fn vr_views() -> String {
+    let h = VR_IPD / 2.0;
+    let [l, r, u, d] = VR_TAN;
+    format!(
+        r#"{{"views":[{{"p":[{},1.6,0],"q":[0,0,0,1],"t":[{},{},{},{}]}},{{"p":[{},1.6,0],"q":[0,0,0,1],"t":[{},{},{},{}]}}],"head":{{"p":[0,1.6,0],"q":[0,0,0,1]}},"hands":[]}}"#,
+        -h, l, r, u, d, h, r, l, u, d
+    )
+}
+
+/// Both eyes painted as the Quest app paints them (rg_android xr_android.rs
+/// `frame_multiview`): the decision for one multiview pass is made as there
+/// (`Engine::xr_eye_multiview`), then each eye is painted on its own as
+/// `eye_pass` does (the same picture; a GL without OVR_multiview2 has no other
+/// way). Returns the two eyes side by side (rows from the top) and what the
+/// Quest would do.
+#[allow(clippy::too_many_arguments)]
+fn paint_eyes(e: &mut Engine, renderer: &mut rg_gl::Renderer, target: &Option<Target>, ew: i32, eh: i32, font: &Font, bad: &mut HashMap<String, bool>, bg: [f32; 3]) -> (Vec<u8>, String) {
+    let mv_gl = renderer.multiview_ok();
+    let a = e.xr_eye_multiview(0);
+    let c = e.xr_eye_multiview(1);
+    let quest = if a.is_some() && c.is_some() {
+        "one multiview pass".to_string()
+    } else {
+        format!("each eye on its own: {}", e.xr_mv_why)
+    };
+    let row = (ew * 4) as usize;
+    let mut out = vec![0u8; row * 2 * eh as usize];
+    let put = |out: &mut Vec<u8>, i: usize, px: &[u8]| {
+        for y in 0..eh as usize {
+            let src = &px[(eh as usize - 1 - y) * row..(eh as usize - y) * row];
+            let d = y * row * 2 + i * row;
+            out[d..d + row].copy_from_slice(src);
+        }
+    };
+    // the Quest's one pass, as it paints it, when this GL has OVR_multiview2 (Mesa does)
+    if let (Some(a), Some(c), true) = (a.as_ref(), c.as_ref(), mv_gl) {
+        if let Some(mv) = MvTarget::new(ew, eh) {
+            let mut host = ShotHost { files: &e.vfs, font, bad: &mut *bad };
+            renderer.upload_gdraw_pictures(&mut host, &[&a.gdraws, &c.gdraws]);
+            renderer.render_eyes_multiview(mv.fbo, [0, 0, ew, eh], &[mv_frame(a), mv_frame(c)], [bg[0], bg[1], bg[2], 1.0]);
+            gl::finish();
+            for i in 0..2 {
+                gl::bind_framebuffer(mv.layers[i]);
+                let px = gl::read_pixels(ew, eh);
+                put(&mut out, i, &px);
+            }
+            gl::bind_framebuffer(0);
+            for a in out.chunks_exact_mut(4) {
+                a[3] = 255;
+            }
+            return (out, quest);
+        }
+    }
+    let quest = if mv_gl || a.is_none() || c.is_none() { quest } else { format!("{} (this GL has no OVR_multiview2: eyes painted one by one here)", quest) };
+    let fbo = target.as_ref().map(|t| t.ms_fb).unwrap_or(0);
+    for i in 0..2 {
+        if !e.xr_eye(i) {
+            continue;
+        }
+        let (uw, uh) = e.xr_eye_size(i);
+        let mut host = ShotHost { files: &e.vfs, font, bad: &mut *bad };
+        renderer.meshes.set(&e.scene.mtris, &e.scene.mbatches, &e.scene.menv);
+        renderer.meshes.set_gpu(&e.scene.mgpu);
+        renderer.meshes.set_gdraws(&e.scene.gdraws, &e.scene.genv);
+        renderer.upload_mesh_pictures(&mut host);
+        let stream = e.xr_eye_view(ew).map(|v| rg_gl::EyeStream {
+            host: &mut host,
+            nums: &e.xr_draw.nums,
+            strings: &e.xr_draw.strings,
+            view: rg_gl::View { scale: v[0], x: v[1], y: v[2], w: v[3], h: v[4], density: 1.0, width: ew, height: eh },
+        });
+        renderer.blur.set(&e.scene.btris, &e.scene.blurs);
+        renderer.clouds.set(&e.scene.cloudv);
+        renderer.render_eye(fbo, [0, 0, ew, eh], (uw as f32, uh as f32), &e.scene.tris, e.xr_panel.as_deref(), &e.xr_over, [bg[0], bg[1], bg[2], 1.0], stream);
+        gl::finish();
+        let px = read_frame(target, ew, eh);
+        put(&mut out, i, &px);
+    }
+    for a in out.chunks_exact_mut(4) {
+        a[3] = 255;
+    }
+    (out, quest)
 }
 
 pub fn usage() -> &'static str {
     "rg shot <games dir> <game> [--at S[,S…]] [--out file.png] [--size WxH] [--dpr D]\n\
      \x20      [--tap x,y@S]… [--key K@S]… [--set key=json]… [--sheet] [--msaa N]\n\
-     \x20      [--every-frame] [--bench N] [--bg #rrggbb] [--json]\n\
+     \x20      [--every-frame] [--bench N] [--bg #rrggbb] [--json] [--vr] [--paths]\n\
      \x20 runs the game headless at 60 fps steps to each moment S (seconds) and paints\n\
-     \x20 that frame with the engine's GL renderer into a PNG; prints frame times"
+     \x20 that frame with the engine's GL renderer into a PNG; prints frame times\n\
+     \x20 --vr: a simulated Quest; both eyes side by side, and whether the Quest paints\n\
+     \x20      them in one multiview pass or why not\n\
+     \x20 --paths: how each 3D mesh is drawn and why not on the GPU path ([R3D] lines)"
 }
 
 fn hex_color(s: &str) -> Option<[f32; 3]> {
@@ -559,6 +699,8 @@ pub fn parse(args: &[String]) -> Result<Opts, String> {
         background: [0.0; 3],
         bench: 0,
         json: false,
+        vr: false,
+        paths: false,
     };
     let mut i = 2;
     let val = |i: usize| args.get(i + 1).cloned().ok_or_else(|| format!("{} needs a value", args[i]));
@@ -628,6 +770,14 @@ pub fn parse(args: &[String]) -> Result<Opts, String> {
                 o.json = true;
                 i += 1;
             }
+            "--vr" => {
+                o.vr = true;
+                i += 1;
+            }
+            "--paths" => {
+                o.paths = true;
+                i += 1;
+            }
             a => return Err(format!("rg shot: unknown option {}\n{}", a, usage())),
         }
     }
@@ -666,6 +816,10 @@ pub fn run(o: &Opts, mut e: Engine) -> i32 {
     }
     e.gl3d = true;
     e.gl_all = true;
+    e.diag_paths = o.paths || o.vr;
+    if o.vr {
+        e.xr_input(r#"{"event":"caps","vr":true,"always":true}"#);
+    }
     if let Err(err) = e.start(&o.game) {
         for l in e.log.drain(..) {
             eprintln!("  log: {}", l);
@@ -685,7 +839,12 @@ pub fn run(o: &Opts, mut e: Engine) -> i32 {
         }
     });
     e.resize(sw, sh);
-    let (pw, ph) = ((sw * o.dpr).round() as i32, (sh * o.dpr).round() as i32);
+    // --vr: each eye 640 dp wide, as tall as its field of view
+    let (ew, eh) = {
+        let w = (640.0 * o.dpr).round();
+        (w as i32, (w * (VR_TAN[2] + VR_TAN[3]) / (VR_TAN[0] + VR_TAN[1])).round() as i32)
+    };
+    let (pw, ph) = if o.vr { (ew * 2, eh) } else { ((sw * o.dpr).round() as i32, (sh * o.dpr).round() as i32) };
     let egl = match Egl::new(pw, ph, 0) {
         Ok(g) => g,
         Err(err) => {
@@ -699,7 +858,7 @@ pub fn run(o: &Opts, mut e: Engine) -> i32 {
         eprintln!("rg shot: no font found (set RG_FONT=<a .ttf>): text left out");
     }
     let mut renderer = rg_gl::Renderer::new();
-    let target = Target::new(pw, ph, o.samples);
+    let target = if o.vr { Target::new(ew, eh, o.samples) } else { Target::new(pw, ph, o.samples) };
     let samples = if target.is_some() { o.samples } else { 0 };
     if let Some(t) = &target {
         renderer.fbo = t.ms_fb;
@@ -749,6 +908,9 @@ pub fn run(o: &Opts, mut e: Engine) -> i32 {
                 e.key(false, k);
             }
         }
+        if o.vr {
+            e.xr_input(&vr_views());
+        }
         let t0 = std::time::Instant::now();
         if let Err(err) = e.frame(dt) {
             for l in e.log.drain(..) {
@@ -760,6 +922,10 @@ pub fn run(o: &Opts, mut e: Engine) -> i32 {
         }
         engine_ms.v.push(t0.elapsed().as_secs_f64() * 1000.0);
         ran = f;
+        // a game without game.json "xr" goes into VR as if its VR button were pressed
+        if o.vr && f == 1 && !e.xr.immersive() {
+            let _ = e.eval("rg.xr.enter('vr', { panel: false })");
+        }
         e.take_host_commands();
         for l in e.log.drain(..) {
             println!("  log {:.2}s: {}", now, l);
@@ -767,11 +933,36 @@ pub fn run(o: &Opts, mut e: Engine) -> i32 {
         let shoot = shots.contains(&f);
         // the two frames before a picture are painted too: pictures uploaded, GPU buffers warm
         let warm = shots.iter().any(|s| f + 2 >= *s && f < *s);
+        if o.vr && (o.every_frame || shoot || warm) {
+            let t0 = std::time::Instant::now();
+            let (px, quest) = paint_eyes(&mut e, &mut renderer, &target, ew, eh, &font, &mut bad, o.background);
+            for l in e.log.drain(..) {
+                println!("  log {:.2}s: {}", now, l);
+            }
+            if shoot {
+                gl_ms.v.push(t0.elapsed().as_secs_f64() * 1000.0);
+                println!("  {:.2}s Quest: {}", now, quest);
+                let name = out_name(&o.out, now, many);
+                if !o.sheet || !many {
+                    if let Err(err) = write_png(&name, pw as u32, ph as u32, &px) {
+                        eprintln!("{}", err);
+                        status = 1;
+                    }
+                }
+                pics.push((now, name, px));
+            }
+            continue;
+        }
         if o.every_frame || shoot || warm {
             let (c, g) = paint(&e, &mut renderer, &mut bad);
             if shoot || o.every_frame {
                 gl_ms.v.push(c);
                 gpu_ms.v.push(g);
+            }
+        }
+        if shoot && o.paths {
+            for l in e.render_report(None).lines() {
+                println!("  {:.2}s {}", now, l);
             }
         }
         if shoot {

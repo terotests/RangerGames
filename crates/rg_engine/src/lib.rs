@@ -407,6 +407,16 @@ pub struct Engine {
     /// is in them (x, y, w, h); None: the eye is `scene.tris` alone
     pub xr_draw: DrawStream,
     pub xr_view: Option<[f64; 6]>,
+    /// Why the last `xr_eye_multiview` could not paint both eyes in one pass
+    /// ("" when it could): the scene's rules a game does not see otherwise
+    /// (rg shot --vr prints it, the Quest writes it to its log when it changes).
+    pub xr_mv_why: String,
+    /// Dev: note how the 3D meshes are drawn (`scene.diag`) and write to the log,
+    /// when it changes, the meshes off the GPU path and why, and why a headset's
+    /// eyes are not painted in one pass ("[R3D] ..." lines). Off in a normal run.
+    pub diag_paths: bool,
+    /// the last state written to the log by `diag_paths`
+    diag_last: String,
 }
 
 impl Engine {
@@ -445,6 +455,9 @@ impl Engine {
             xr_panel: None,
             xr_draw: DrawStream::new(),
             xr_view: None,
+            xr_mv_why: String::new(),
+            diag_paths: false,
+            diag_last: String::new(),
             commands: Vec::new(),
             error: String::new(),
             log: Vec::new(),
@@ -727,6 +740,8 @@ impl Engine {
     /// running game does not use them as code (pictures, sounds, other games:
     /// the host forgets its decoded copies).
     pub fn dev_changed(&mut self, paths: &[String]) -> i32 {
+        // a dev session (scripts/dev.sh): the 3D meshes' draw paths to the log as they change
+        self.diag_paths = true;
         let info = match &self.game {
             Some(g) => g.clone(),
             None => return 0,
@@ -765,6 +780,7 @@ impl Engine {
         self.app_start();
         let id = if id.is_empty() { self.launcher.clone() } else { id.to_string() };
         self.scene = scene3d::Scene::new();
+        self.diag_last.clear();
         *self.world.borrow_mut() = fiber::World::new();
         self.fluid = fluid::Sim::new();
         self.measure = Vec::new();
@@ -1073,10 +1089,20 @@ impl Engine {
             return None;
         }
         let s = &self.scene;
-        if self.xr_view.is_some() || !s.btris.is_empty() || !s.cloudv.is_empty() || !s.mtris.is_empty() || !s.mgpu.is_empty() {
+        let own_pass = self.xr_view.is_some() || !s.btris.is_empty() || !s.cloudv.is_empty() || !s.mtris.is_empty() || !s.mgpu.is_empty();
+        if own_pass {
+            self.xr_mv_why = self.multiview_why();
+            if self.diag_paths && i == 0 {
+                self.note_paths(Some(false));
+            }
             return None;
         }
+        self.xr_mv_why.clear();
+        if self.diag_paths && i == 0 {
+            self.note_paths(Some(true));
+        }
         let (uw, uh) = self.xr_eye_size(i);
+        let s = &self.scene;
         Some(XrEyeFrame {
             units: (uw as f32, uh as f32),
             tris: s.tris.clone(),
@@ -1087,6 +1113,91 @@ impl Engine {
             menv: s.menv.clone(),
             cam: s.gcam,
         })
+    }
+
+    /// The 3D meshes' draw paths of the last frame (or eye) in a few lines:
+    /// counts, the headset's multiview (`multiview`: None off a headset), and
+    /// each mesh off the GPU path with the reason. Needs `diag_paths`.
+    pub fn render_report(&self, multiview: Option<bool>) -> String {
+        let s = &self.scene;
+        let count = |p: &str| s.paths.iter().filter(|n| n.path == p).count();
+        let mut out = format!(
+            "[R3D] rg.three meshes: {} GPU, {} GPU-hook, {} CPU-hook, {} blur, {} see-through, {} CPU",
+            s.gdraws.len(),
+            count("gpu-hook"),
+            count("cpu-hook"),
+            count("blur"),
+            count("see-through"),
+            count("cpu")
+        );
+        match multiview {
+            Some(true) => out.push_str("; multiview: on"),
+            Some(false) => out.push_str(&format!("; multiview: off ({})", self.xr_mv_why)),
+            None => {}
+        }
+        for n in s.paths.iter().take(12) {
+            out.push_str(&format!("\n[R3D] mesh={} path={}", n.id, n.path));
+            if !n.why.is_empty() {
+                out.push_str(&format!(" why={}", n.why));
+            }
+            if !n.why_hook.is_empty() {
+                out.push_str(&format!(" not-mesh-gpu={}", n.why_hook));
+            }
+            if !n.lost.is_empty() {
+                out.push_str(&format!(" LOST={}", n.lost));
+            }
+            if multiview.is_some() && n.ends_multiview() {
+                out.push_str(" ends-multiview");
+            }
+        }
+        if s.paths.len() > 12 {
+            out.push_str(&format!("\n[R3D] … {} more", s.paths.len() - 12));
+        }
+        out
+    }
+
+    /// `diag_paths`: the report into the log when what it says (not its counts) changed.
+    fn note_paths(&mut self, multiview: Option<bool>) {
+        let mut key: String = self.scene.paths.iter().map(|n| format!("{}|{}|{}|{};", n.id, n.path, n.why, n.why_hook)).collect();
+        if let Some(m) = multiview {
+            key.push_str(&format!("mv{}{}", m, self.xr_mv_why));
+        }
+        if key == self.diag_last {
+            return;
+        }
+        self.diag_last = key;
+        for l in self.render_report(multiview).lines() {
+            self.log.push(l.to_string());
+        }
+    }
+
+    /// Why the eye just drawn needs a pass of its own (one line; the meshes by
+    /// their ids when `scene.diag` noted them).
+    fn multiview_why(&self) -> String {
+        let s = &self.scene;
+        let mut why: Vec<String> = Vec::new();
+        if self.xr_view.is_some() {
+            why.push("a draw stream (planets, stars, a globe or particle runs)".into());
+        }
+        if !s.cloudv.is_empty() {
+            why.push("clouds".into());
+        }
+        let notes: Vec<&rg3d::scene3d::PathNote> = s.paths.iter().filter(|n| n.ends_multiview()).collect();
+        for (path, what, any) in [("blur", "out of focus (blur)", !s.btris.is_empty()), ("cpu-hook", "hooked meshes lit on the CPU", !s.mtris.is_empty()), ("gpu-hook", "hooked meshes kept on the GPU (mesh_gpu.vs)", !s.mgpu.is_empty())] {
+            if !any {
+                continue;
+            }
+            let mine: Vec<String> = notes
+                .iter()
+                .filter(|n| n.path == path)
+                .take(6)
+                .map(|n| if n.why_hook.is_empty() { n.id.clone() } else { format!("{} ({})", n.id, n.why_hook) })
+                .collect();
+            let more = notes.iter().filter(|n| n.path == path).count().saturating_sub(mine.len());
+            let tail = if more > 0 { format!(" +{}", more) } else { String::new() };
+            why.push(if mine.is_empty() { what.to_string() } else { format!("{}: {}{}", what, mine.join(", "), tail) });
+        }
+        why.join("; ")
     }
 
     /// For an eye drawn from `xr_draw` into a rectangle of `pw` pixels wide:
@@ -1548,7 +1659,11 @@ impl Engine {
                     }
                     self.scene.add_picture(&p, pic);
                 }
+                self.scene.diag = self.diag_paths;
                 self.scene.render(&mut self.draw, self.ui.width, self.ui.height);
+                if self.diag_paths && !eyes {
+                    self.note_paths(None);
+                }
                 let t0 = self.scene.tris.len();
                 self.world.borrow_mut().render(&reply.get("scene3d"), self.ui.width, self.ui.height, self.gl3d, &mut self.draw, &mut self.scene.tris);
                 // The rg.three scene's see-through faces (a light beam, a flame: depth 2…3,
