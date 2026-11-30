@@ -15,6 +15,7 @@ scripts/setup.sh && cargo build --release -p rg_cli   # → target/release/rg
 | `rg new <games dir> <id> [name]` | A new game that runs at once (3D scene + 2D layer), with `AGENTS.md` and `CLAUDE.md` for agents. |
 | `rg check <games dir> [game…]` | Starts each game and runs it 3 s with taps. A syntax error shows its line with context; a run-time error lists the source lines that name the missing thing. |
 | `rg shot <games dir> <game> …` | Runs the game headless to a moment and paints that frame with the engine's own GL renderer into a PNG; prints frame times. |
+| `rg rec <games dir> <game> <script.json>` | A scripted demo video: clips with inputs, JavaScript and eased camera tracks, painted like `rg shot`, encoded by FFmpeg into an MP4 with fades and titles. |
 | `rg compare a.png b.png [--out diff.png]` | Percent of changed pixels, the changed area, a diff picture. `--max-percent P` fails above P (a regression check). |
 | `rg run <games dir> [game]` | The game in a window of its own (real GL, as on the phone), mouse/touch/keys; a saved file reloads it at once. `--device` also sends the saves to a phone or Quest. |
 | `rg run <games dir> <game> <frames>`, `rg test`, `rg pack`, `rg shaders` | As before: the draw stream as text, all games with random taps, packs, shader sources. |
@@ -43,6 +44,51 @@ rg shot games mygame --at 5 --bench 120 --json                     # frame times
 - Times printed: the engine's CPU time a frame (script, layout, 3D), the GL
   frame (build + submit, and until the GPU is done). `--bench N` paints N more
   frames after the last moment and gives fps.
+
+## rg rec
+
+```sh
+rg rec games deepdiver demo.json --out demo.mp4          # H.264 MP4 (ffmpeg on the PATH, FFMPEG= names another)
+rg rec games deepdiver demo.json --frames /tmp/f         # PNG frames instead
+rg rec games deepdiver demo.json --only 2,3 --fps 2      # two clips, two frames a second: a quick look
+```
+
+A demo script lists clips. Each clip starts the game afresh (its own saved
+values), runs it at fixed 1/60 s steps from game time 0 and records from
+`from` for `len` seconds; the clips follow each other in one video, faded in
+and out (`fade` seconds). The same script gives the same video.
+
+```json
+{
+  "size": [1280, 720], "dpr": 1, "fps": 30, "fade": 0.5, "titleTime": 3,
+  "clips": [
+    { "title": "Reef", "sub": "6–11 m", "titleAt": 0,
+      "set": { "Q": { "level": 2 } },
+      "from": 4, "len": 6,
+      "events": [
+        { "t": 0.2, "js": "startDive()" },
+        { "t": 1, "key": "ArrowUp", "hold": 2 },
+        { "t": 2, "tap": [320, 400] },
+        { "t": 3, "drag": [100, 300, 400, 300], "dur": 0.8 }
+      ],
+      "track": { "js": "pos = $pos; yaw = $yaw", "ease": "smooth",
+                 "keys": [[4, { "pos": [0, -5, 10], "yaw": 0 }], [10, { "pos": [0, -8, 0], "yaw": 1.2 }]] },
+      "each": "if (t > 6) pitch += (0.5 - pitch) * 0.05" }
+  ]
+}
+```
+
+- Times (`t`, track keys) are game seconds from the start of the game, as in
+  `rg shot --at`; `titleAt` is seconds into the recorded part.
+- `js` runs in the game's script with its top-level names in scope (what
+  `rg.load` switches cannot reach: a camera, a scene, hiding the HUD by
+  replacing the view function). `track` (or `tracks: [...]`) writes eased
+  numbers (a number or an array) into its `js` each frame from its first key
+  on; `each` runs every frame while recording, with `t`.
+- Titles are written over the picture (white, bold, a soft shade under
+  them, bottom left). Sound is not recorded.
+- Liquid splats and glowing sprites (look "glow") are drawn as small squares
+  by the GL path, as in `rg shot`; hide them in a demo.
 
 ## rg run
 

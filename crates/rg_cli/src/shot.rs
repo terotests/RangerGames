@@ -21,7 +21,7 @@ use std::ffi::c_void;
 pub(crate) type EglDisplay = *mut c_void;
 pub(crate) const EGL_NONE: i32 = 0x3038;
 
-struct Egl {
+pub(crate) struct Egl {
     display: EglDisplay,
     pub vendor: String,
     pub renderer: String,
@@ -38,7 +38,7 @@ pub(crate) unsafe fn egl_fn<T>(name: &str) -> Result<T, String> {
 
 impl Egl {
     /// A GL ES 3 context current on a `w` × `h` pbuffer (`samples` a pixel if it can).
-    fn new(w: i32, h: i32, samples: i32) -> Result<Egl, String> {
+    pub(crate) fn new(w: i32, h: i32, samples: i32) -> Result<Egl, String> {
         gl::sys::load()?;
         unsafe {
             let get_display: unsafe extern "C" fn(*mut c_void) -> EglDisplay = egl_fn("eglGetDisplay")?;
@@ -109,15 +109,15 @@ impl Egl {
 /// A multisampled framebuffer of our own that the renderer paints into
 /// (Mesa's surfaceless pbuffers paint nothing with samples), resolved into a
 /// plain one for reading.
-struct Target {
-    ms_fb: u32,
+pub(crate) struct Target {
+    pub(crate) ms_fb: u32,
     rbs: [u32; 2],
     fb: u32,
     tex: u32,
 }
 
 impl Target {
-    fn new(w: i32, h: i32, samples: i32) -> Option<Target> {
+    pub(crate) fn new(w: i32, h: i32, samples: i32) -> Option<Target> {
         if samples <= 1 {
             return None;
         }
@@ -150,7 +150,7 @@ impl Target {
 }
 
 /// The frame's pixels (RGBA, rows from the bottom).
-fn read_frame(t: &Option<Target>, w: i32, h: i32) -> Vec<u8> {
+pub(crate) fn read_frame(t: &Option<Target>, w: i32, h: i32) -> Vec<u8> {
     match t {
         None => {
             gl::bind_framebuffer(0);
@@ -194,7 +194,7 @@ impl Drop for Egl {
 /// Noto Color Emoji's CBDT, Apple Color Emoji's sbix).
 pub(crate) struct Font {
     pub regular: Option<fontdue::Font>,
-    bold: Option<fontdue::Font>,
+    pub bold: Option<fontdue::Font>,
     fallback: Vec<fontdue::Font>,
     emoji: Option<Vec<u8>>,
 }
@@ -872,7 +872,7 @@ pub fn run(o: &Opts, mut e: Engine) -> i32 {
 
 /// The pictures side by side (up to 4 a row), each labelled by its moment
 /// with a thin bar; the sheet is shrunk so that it stays under 2400 px wide.
-fn sheet_of(pics: &[(f64, String, Vec<u8>)], w: u32, h: u32) -> (u32, u32, Vec<u8>) {
+pub(crate) fn sheet_of(pics: &[(f64, String, Vec<u8>)], w: u32, h: u32) -> (u32, u32, Vec<u8>) {
     let n = pics.len() as u32;
     let cols = n.min(4);
     let rows = n.div_ceil(cols);

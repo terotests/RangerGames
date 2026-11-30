@@ -19,3 +19,6 @@ tools/luut/raw/
 /build
 /crates/rg_web_dom/target
 games/hahmostudio/models/
+
+# videos (rg rec output) stay out of the repository
+*.mp4

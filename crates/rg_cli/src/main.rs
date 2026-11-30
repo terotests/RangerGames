@@ -19,6 +19,7 @@
 //! The same program is built as `rg` (docs/cli.md).
 
 mod scaffold;
+mod rec;
 mod shot;
 mod window;
 
@@ -321,6 +322,8 @@ const HELP: &str = "rg: the RangerGames engine from the command line (docs/cli.m
   rg check <games dir> [game…]       start each game, run it 3 s with taps; errors with the source line
   rg shot <games dir> <game> [--at S[,S…]] [--out f.png] [--sheet] [--set key=json] [--tap x,y@S]
                                      a real GL frame (shaders, clouds, blur, shadows) as a PNG + frame times
+  rg rec <games dir> <game> <script.json> [--out demo.mp4] [--frames dir]
+                                     a scripted demo video: clips, inputs, camera tracks → MP4
   rg compare <a.png> <b.png> [--out diff.png]   how much two pictures differ
   rg run <games dir> [game] [--size WxH] [--zoom Z] [--set key=json] [--device] [--fps]
                                      the game in a window (GL as on the phone); a saved file reloads it
@@ -520,6 +523,13 @@ fn main() {
                 let e = engine_for(&o.games);
                 shot::run(&o, e)
             }
+            Err(m) => {
+                eprintln!("{}", m);
+                2
+            }
+        },
+        Some("rec") => match rec::parse(&args[1..]) {
+            Ok(o) => rec::run(&o, &|_game: &str| engine_for(&args[1])),
             Err(m) => {
                 eprintln!("{}", m);
                 2
