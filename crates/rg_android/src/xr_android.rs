@@ -816,8 +816,30 @@ mod quest {
             let idx = mv.chain.acquire_image().map_err(err("acquire"))? as usize;
             mv.chain.wait_image(xr::Duration::INFINITE).map_err(err("wait image"))?;
             let one = n == 2 && rects[0] == rects[1] && GL.with(|gl| gl.borrow_mut().multiview_ok());
-            let pair = if one { with(|e| e.xr_eye_multiview(0).zip(e.xr_eye_multiview(1))) } else { None };
-            if let Some((a, c)) = pair {
+            // finding the right eye's saw-teeth: setprop debug.rg.mvskip <bits> leaves out of the
+            // multiview pass 1 the triangles, 2 the panel, 4 what is over it, 8 the GPU
+            // particles, 16 the meshes with a shader hook, 32 the other GPU meshes; 64 paints
+            // each eye on its own into its layer instead
+            let skip = prop_int(b"debug.rg.mvskip\0", 0);
+            let pair = if one && skip & 64 == 0 { with(|e| e.xr_eye_multiview(0).zip(e.xr_eye_multiview(1))) } else { None };
+            if let Some((mut a, mut c)) = pair {
+                if skip != 0 {
+                    for q in [&mut a, &mut c] {
+                        if skip & 1 != 0 {
+                            q.tris.clear();
+                        }
+                        if skip & 2 != 0 {
+                            q.panel = None;
+                        }
+                        if skip & 4 != 0 {
+                            q.over.clear();
+                        }
+                        q.gdraws.retain(|d| {
+                            let bit = if d.parts.is_some() { 8 } else if d.hook { 16 } else { 32 };
+                            skip & bit == 0
+                        });
+                    }
+                }
                 let (fbo, (w, h)) = (mv.fbos[idx], rects[0]);
                 if srgb {
                     rg_gl::gl::disable(GL_FRAMEBUFFER_SRGB_EXT);
