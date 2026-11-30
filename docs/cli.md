@@ -32,7 +32,7 @@ rg shot games mygame --at 5 --bench 120 --json                     # frame times
 - Time advances in fixed 1/60 s steps and `rg.random` is seeded, so the same
   command gives the same picture.
 - The frame is painted by `rg_gl` (from Ranger3D) exactly as on the phone,
-  the Quest and the web's `?gl=1`: shaders, meshes, normal maps, shadows,
+  the Quest and the web (by default; `?gl=0` is the old Canvas painter): shaders, meshes, normal maps, shadows,
   clouds, particles, blur. Pictures (PNG, JPEG, WebP) and text (a system font,
   colour emoji from Noto Color Emoji / Apple Color Emoji) are drawn here.
   Globes and liquid splats (painted by the web's and Android's own painters)

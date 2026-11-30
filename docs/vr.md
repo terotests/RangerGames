@@ -74,7 +74,7 @@ texture (`rg_gl::Renderer::render_panel`) and each eye
 panel, then the controllers' rays over everything.
 
 - web: `web/js/xr.js` (WebXR, `XRWebGLLayer`), with the WebGL2 painter
-  (`?gl=1`, on by default in the Quest browser).
+  (the web default; not with `?gl=0`).
 - Android: `crates/rg_android/src/xr_android.rs` (OpenXR through the Khronos
   loader, `org.khronos.openxr:openxr_loader_for_android` in
   `android/app/build.gradle`) and `XrActivity.java`. `MainActivity` starts
