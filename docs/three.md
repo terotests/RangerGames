@@ -31,7 +31,7 @@ the size of its box on the screen, coarser the softer it is, blurred there
 and laid over the scene; the rest of the frame is drawn as before, with its
 smooth edges. Sharp objects in front of a blurred one stay in front. For
 solid objects on a host that paints with GL (phone, tablet, Quest, the web
-with `?gl=1`); elsewhere, in the side-by-side stereo and for see-through
+by default, not with `?gl=0`); elsewhere, in the side-by-side stereo and for see-through
 objects it is ignored and the object is sharp. Planets and the 2D view are
 not blurred. Code: scene3d.rs `btris`, `Ranger3D crates/rg_gl/src/blur.rs`.
 
@@ -161,7 +161,7 @@ A unit of the world is a metre here. The clouds are marched once a frame
 (once an eye) into a small picture before the frame is drawn and laid over
 the solid objects at the clouds' own depth, so a mesh in front hides a cloud
 and one behind is covered; see-through objects are drawn after them. Only on
-the GL painters (Android, Quest, web `?gl=1`); elsewhere the call does
+the GL painters (Android, Quest, web by default); elsewhere the call does
 nothing. The noise is worked out when the first layer is drawn (about half a
 second once). Code: Ranger3D crates/rg3d/src/clouds.rs, Ranger3D crates/rg_gl/src/clouds.rs,
 shaders/clouds/.

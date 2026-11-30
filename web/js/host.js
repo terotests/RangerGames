@@ -10,6 +10,9 @@
   var enc = new TextEncoder(), dec = new TextDecoder();
   var params = new URLSearchParams(global.location.search);
   var DEBUG = params.has("debug");
+  // localStorage that may be missing (private windows, blocked site data)
+  function storeGet(k) { try { return global.localStorage.getItem(k); } catch (e) { return null; } }
+  function storeSet(k, v) { try { if (v == null) global.localStorage.removeItem(k); else global.localStorage.setItem(k, v); } catch (e) { } }
 
   function Host(opts) {
     this.canvas = opts.canvas;
@@ -31,12 +34,23 @@
     this.three = new RgThree(this.canvas3d, function (p) { return self.texture(p); });
     // the engine's own 3D scene, depth-tested with WebGL (gl3d.js); without
     // WebGL the engine paints it into the draw stream as before
-    // ?gl=1: the whole frame (2D, globes, 3D) painted by the engine with
-    // WebGL2 (crates/rg_gl, glhost.js) into one canvas
-    // (VR needs it: ?xr=1, and the Meta Quest browser by default)
-    var wantGl = params.get("gl") === "1" || (params.get("gl") !== "0" && (params.get("xr") === "1" || /OculusBrowser|Quest/.test(navigator.userAgent || "")));
+    // The whole frame (EVG's 2D, globes, 3D) painted by the engine with
+    // WebGL2 (crates/rg_gl, glhost.js) into one canvas, as on the phone. On by
+    // default; ?gl=0 (or ?nogl) keeps the old Canvas 2D painter. A browser
+    // without WebGL2, or where rg_gl's shaders fail, falls back to the painter
+    // by itself and remembers it (localStorage rgGlFailed) until ?gl=1.
+    var glParam = params.get("gl");
+    if (glParam === "1") storeSet("rgGlFailed", null);
+    var wantGl = glParam === "1" || (glParam !== "0" && !params.has("nogl") && !storeGet("rgGlFailed"));
     this.glhost = wantGl && global.RgGlHost && opts.canvasGl ? new RgGlHost(opts.canvasGl, this) : null;
-    if (this.glhost && !this.glhost.ok) this.glhost = null;
+    if (this.glhost && !this.glhost.ok) {
+      console.warn("WebGL2 not available: Canvas 2D painter");
+      this.glhost = null;
+    }
+    if (this.glhost) {
+      // the GPU reset or the browser took the context: the painter from then on
+      opts.canvasGl.addEventListener("webglcontextlost", function (ev) { ev.preventDefault(); self.glFallback("context lost", true); });
+    }
     this.gl3d = !this.glhost && global.RgGl3D && opts.canvasGl ? new RgGl3D(opts.canvasGl, function (src) {
       // a mesh's picture (rg.three texture): the loaded image, else start loading it
       var img = self.images.get(src);
@@ -48,6 +62,22 @@
     // rg.xr "vr": a WebXR session (xr.js)
     this.xr = global.RgXr ? new RgXr(this) : null;
   }
+
+  // From full GL back to the Canvas 2D painter, for good on this browser
+  // (until ?gl=1). The engine paints 3D into the draw stream again.
+  Host.prototype.glFallback = function (why, once) {
+    if (!this.glhost) return;
+    console.warn("GL painting off (" + why + "): Canvas 2D painter");
+    if (!once) storeSet("rgGlFailed", why);
+    var c = this.glhost.canvas;
+    c.style.visibility = "hidden";
+    this.glhost = null;
+    if (this.x) {
+      if (this.x.rg_gl_all) this.x.rg_gl_all(0);
+      if (this.x.rg_gl3d) this.x.rg_gl3d(0);
+    }
+    this.gl3d = null;
+  };
 
   Host.prototype.boot = function (wasmUrl, packUrl) {
     var self = this;
@@ -61,7 +91,7 @@
       self.sizes = sz || {};
       return Promise.all([get(wasmUrl, sz[wasmUrl]), get(packUrl, sz[packUrl])]);
     }).then(function (both) {
-      // the GL imports (crates/rg_gl): answered by glhost.js with ?gl=1, else nothing is called
+      // the GL imports (crates/rg_gl): answered by glhost.js when it paints, else nothing is called
       var none = new Proxy({}, { get: function () { return function () { return 0; }; } });
       var gh = self.glhost;
       return WebAssembly.instantiate(both[0], { wasi_snapshot_preview1: wasi.imports, gl: gh ? gh.glImports() : none, rghost: gh ? gh.hostImports() : none }).then(function (res) {
@@ -772,9 +802,13 @@
       this.frameDraw = [x.rg_draw_ptr() >>> 0, x.rg_draw_len()];
       var bg = this.background, br = parseInt(bg.slice(1, 3), 16) / 255, bgn = parseInt(bg.slice(3, 5), 16) / 255, bb = parseInt(bg.slice(5, 7), 16) / 255;
       if (!(br >= 0)) { br = 0; bgn = 0; bb = 0; }
-      x.rg_gl_frame(this.glhost.canvas.width, this.glhost.canvas.height, this.dpr, br, bgn, bb);
-      this.frameTime(t0, nums);
-      return;
+      if (x.rg_gl_frame(this.glhost.canvas.width, this.glhost.canvas.height, this.dpr, br, bgn, bb)) {
+        this.frameTime(t0, nums);
+        return;
+      }
+      // rg_gl could not paint (a shader that does not compile here): this
+      // frame and the rest with the Canvas 2D painter
+      this.glFallback("rg_gl failed");
     }
     var gl = false;
     if (this.gl3d && this.gl3d.ok) {

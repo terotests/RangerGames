@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// The page's side of crates/rg_gl (?gl=1): the WebGL2 calls the renderer
+// The page's side of crates/rg_gl (the web default; ?gl=0 turns it off): the WebGL2 calls the renderer
 // imports as module "gl", and module "rghost": pictures uploaded from the
 // loaded <img>s, text runs written with a 2D canvas, globes drawn by
 // painter.js's sphere shader and uploaded as a texture. The engine then
