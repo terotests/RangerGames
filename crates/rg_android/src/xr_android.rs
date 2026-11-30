@@ -92,6 +92,7 @@ mod quest {
         fn glUnmapBuffer(t: u32) -> u8;
         fn glFenceSync(cond: u32, flags: u32) -> *const c_void;
         fn glClientWaitSync(sync: *const c_void, flags: u32, timeout: u64) -> u32;
+        fn glHint(target: u32, mode: u32);
         fn glDeleteSync(sync: *const c_void);
         fn glGenBuffers(n: i32, out: *mut u32);
         fn glDeleteBuffers(n: i32, b: *const u32);
@@ -431,6 +432,15 @@ mod quest {
                 rg_gl::gl::bind_framebuffer(0);
                 if ok {
                     xr_log(&format!("VR: both eyes in one pass (multiview), {} x {}, {} samples", w, h, samples));
+                    // a test of the right eye's saw-teeth: setprop debug.rg.mvdirect 1 draws
+                    // straight into the picture, no tiles (GL_QCOM_binning_control)
+                    let qcom = rg_gl::gl::has_extension("GL_QCOM_binning_control");
+                    if prop_int(b"debug.rg.mvdirect\0", 0) != 0 {
+                        if qcom {
+                            unsafe { glHint(0x8FB0, 0x8FB3) };
+                        }
+                        xr_log(&format!("VR: no tiles (mvdirect) {}", if qcom { "on" } else { "not available" }));
+                    }
                     mv = Some(Multiview { chain, fbos, layers, depth, w: w as i32, h: h as i32 });
                 } else {
                     xr_log("VR: multiview framebuffers not complete, each eye on its own");
