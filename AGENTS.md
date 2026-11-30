@@ -14,6 +14,7 @@ rg check games <game>                               # errors with the source lin
 rg shot games <game> --at 2 --out /tmp/a.png         # the frame at 2 s + frame times
 rg shot games <game> --at 0.5,1,2,4 --sheet --out /tmp/s.png   # motion at one look
 rg shot games <game> --at 3 --set Q='{"level":3}'    # jump to a scene (game reads rg.load("Q"))
+rg rec games <game> demo.json --out demo.mp4         # a scripted demo video (docs/cli.md#rg-rec)
 rg compare /tmp/a.png /tmp/b.png --out /tmp/d.png    # what changed
 rg new games <id> "Name"                             # a new game with its own AGENTS.md
 rg run games <game>                                  # play it in a window; saves reload it (people, on a Mac)
