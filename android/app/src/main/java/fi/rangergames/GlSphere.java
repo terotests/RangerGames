@@ -585,17 +585,23 @@ final class GlSphere {
         return t;
     }
 
+    /** frames a texture stays after it was last drawn, whatever the budget (~2–4 s) */
+    private static final long KEEP_FRAMES = 180;
+
     /**
      * between pictures: drops the least recently used textures past the budget,
-     * but never one drawn this frame or the last: the Moon's eight detail
+     * but never one drawn in the last KEEP_FRAMES frames: the Moon's eight detail
      * pictures with its own maps can pass the budget, and dropping one in use
-     * decoded it again and again (the ground under the ship stayed blurry)
+     * decoded it again and again (the ground under the ship stayed blurry); a
+     * globe left out for a frame or two (culled) and dropped was decoded again
+     * on this thread (a 2048×1024 JPEG, 19–38 ms) every few seconds in the
+     * Apollo 11 launch on the tablet
      */
     private void evict() {
         Iterator<Map.Entry<String, Tex>> it = textures.entrySet().iterator();
         while (texBytes > TEXTURE_BUDGET && it.hasNext()) {
             Map.Entry<String, Tex> e = it.next();
-            if (e.getValue().used >= frameNo - 1) continue;
+            if (e.getValue().used + KEEP_FRAMES >= frameNo) continue;
             GLES30.glDeleteTextures(1, new int[] {e.getValue().id}, 0);
             texBytes -= e.getValue().bytes;
             it.remove();

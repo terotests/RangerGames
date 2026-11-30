@@ -17,7 +17,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 RANGER_REV=e4e275e9d3d33da249572cca14774011a210c670
 CE_REV=c4babe319248ac36ecb910aab9566337a2653051
-R3D_REV=ccc7bcad2aeec357d013abdfcc9592420de0b5e1
+R3D_REV=d0e41606befd312fb23b9ce29b6d9d8077cd9dad
 mkdir -p .deps
 
 fetch() { # name url rev
