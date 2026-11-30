@@ -215,8 +215,8 @@ fn an_app_of_one_game_opens_it_in_vr_on_a_headset() {
     e.frame(16.0).unwrap();
     assert!(log(&mut e).contains("start:vr"), "{}", log(&mut e));
     assert!(e.xr_panel.is_none(), "the world around, no panel");
-    // the stick is the arrow keys, the grip Space
-    let st = hands(0.0, "[0,0,0,1]", "[0.0,1.6,0.0]").replace("[0,0,0,0,0,0]", "[0,1,0,0,0,0]").replace("\"stick\":[0,0]", "\"stick\":[-0.9,0.8]");
+    // the stick is the arrow keys (pushed forward, WebXR y down: ArrowUp), the grip Space
+    let st = hands(0.0, "[0,0,0,1]", "[0.0,1.6,0.0]").replace("[0,0,0,0,0,0]", "[0,1,0,0,0,0]").replace("\"stick\":[0,0]", "\"stick\":[-0.9,-0.8]");
     e.xr_input(&st);
     e.frame(16.0).unwrap();
     let k = e.eval("JSON.stringify(__input.keys)").unwrap_or_default();

@@ -1207,8 +1207,9 @@ impl Engine {
                 // the trigger pointed away from the panel is Space too (thrust)
                 let off_panel = self.xr.hits.get(i).map(|x| x.is_none()).unwrap_or(true);
                 let on = |v: f64, k: &str| v > 0.5 || (held(k) && v > 0.35);
+                // the stick as WebXR gives it: y down, so pushed forward is ArrowUp
                 let [x, y] = h.stick;
-                for (v, k) in [(-x, "ArrowLeft"), (x, "ArrowRight"), (y, "ArrowUp"), (-y, "ArrowDown")] {
+                for (v, k) in [(-x, "ArrowLeft"), (x, "ArrowRight"), (-y, "ArrowUp"), (y, "ArrowDown")] {
                     if on(v, k) && !want.contains(&k) {
                         want.push(k);
                     }
