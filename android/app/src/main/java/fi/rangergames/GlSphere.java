@@ -468,8 +468,20 @@ final class GlSphere {
         // (decoding one on this thread stopped the frame for ~22 ms on the test tablet);
         // so are the night lights and the heights' pictures: four 2048×1024 of them
         // at once stopped a frame ~0.35 s on the tablet when Earth came near
+        java.util.concurrent.Future<Object[]> f = pending.get(key);
+        if (!later && f != null) {
+            // started on the other thread while it was small: wait for it rather than decode it twice
+            pending.remove(key);
+            Object[] d;
+            try {
+                d = f.get();
+            } catch (Exception e) {
+                d = null;
+            }
+            if (d == null) return null;
+            return upload(key, (Integer) d[0], (Integer) d[1], (ByteBuffer) d[2], clamp, flat, height);
+        }
         if (later) {
-            java.util.concurrent.Future<Object[]> f = pending.get(key);
             if (f == null) {
                 byte[] bytes = src.startsWith("/") ? Engine.read(src) : null;
                 if (bytes == null) return null;
@@ -585,8 +597,10 @@ final class GlSphere {
         return t;
     }
 
-    /** frames a texture stays after it was last drawn, whatever the budget (~2–4 s) */
+    /** frames a texture stays after it was last drawn (~2–4 s), while the textures stay under 1.5 × the budget */
     private static final long KEEP_FRAMES = 180;
+    /** a globe at most this many pixels across has its main picture decoded on the other thread */
+    private static final float SMALL_PX = 96;
 
     /**
      * between pictures: drops the least recently used textures past the budget,
@@ -598,10 +612,18 @@ final class GlSphere {
      * Apollo 11 launch on the tablet
      */
     private void evict() {
+        if (texBytes <= TEXTURE_BUDGET) return;
+        evict(TEXTURE_BUDGET, KEEP_FRAMES);
+        // past 1.5 × the budget only this frame's and the last one's stay
+        if (texBytes > TEXTURE_BUDGET * 3 / 2) evict(TEXTURE_BUDGET * 3 / 2, 1);
+    }
+
+    /** the least recently used textures not drawn in the last keep frames, until bytes or less */
+    private void evict(long bytes, long keep) {
         Iterator<Map.Entry<String, Tex>> it = textures.entrySet().iterator();
-        while (texBytes > TEXTURE_BUDGET && it.hasNext()) {
+        while (texBytes > bytes && it.hasNext()) {
             Map.Entry<String, Tex> e = it.next();
-            if (e.getValue().used + KEEP_FRAMES >= frameNo) continue;
+            if (e.getValue().used + keep >= frameNo) continue;
             GLES30.glDeleteTextures(1, new int[] {e.getValue().id}, 0);
             texBytes -= e.getValue().bytes;
             it.remove();
@@ -736,7 +758,11 @@ final class GlSphere {
         useProgs();
         boolean w32 = nx >= 32;
         boolean w4 = w32 ? p[at + 24] > 0.5f : nx >= 24;
-        Tex tx = texture(src, w4, false);
+        // a small globe (a planet far off) waits for its picture from the other thread
+        // rather than stopping the frame to decode it (a 2048×1024 JPEG, 19–78 ms
+        // on the tablet): it shows a few frames later, where a dot is not missed
+        boolean small = Math.max(w, h) * bk < SMALL_PX;
+        Tex tx = texture(src, w4, false, false, w4 || small);
         if (tx == null) return false;
         Tex lt = w32 && lsrc != null && !lsrc.isEmpty() ? texture(lsrc, false, false, false, true) : null;
         Tex ht = null, gt = null;
