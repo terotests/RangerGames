@@ -28,6 +28,8 @@ rg shot games pallopolku --at 0.5,1,2,4 --sheet --out /tmp/s.png   # four moment
 rg shot games kauppa --at 3 --tap 180,400@1 --key ArrowUp@2        # input at given seconds
 rg shot games mygame --at 5 --set view=street --set level=3        # values the game reads with rg.load(key)
 rg shot games mygame --at 5 --bench 120 --json                     # frame times, machine readable
+rg shot games mygame --at 5 --paths                                # how each 3D mesh is drawn, and why
+rg shot games mygame --at 5 --vr                                   # a Quest's two eyes, multiview or why not
 ```
 
 - Time advances in fixed 1/60 s steps and `rg.random` is seeded, so the same
@@ -44,6 +46,42 @@ rg shot games mygame --at 5 --bench 120 --json                     # frame times
 - Times printed: the engine's CPU time a frame (script, layout, 3D), the GL
   frame (build + submit, and until the GPU is done). `--bench N` paints N more
   frames after the last moment and gives fps.
+
+### Draw paths: --paths and --vr
+
+The engine draws an rg.three mesh on one of several paths, and some of them
+leave things out without an error. `--paths` prints, for the frame, every mesh
+that is not on the GPU path (`gdraws`) and why, and what of its look the path
+leaves out (`LOST=`):
+
+```
+[R3D] rg.three meshes: 2 GPU, 0 GPU-hook, 0 CPU-hook, 1 blur, 1 see-through, 0 CPU
+[R3D] mesh=pad path=blur why=out of focus (blur) LOST=its picture, normal map and hook (drawn plain)
+[R3D] mesh=glass path=see-through why=see-through (opacity below 1)
+```
+
+Paths: `gpu-hook` (a hooked mesh kept on the GPU, mesh_gpu.vs), `cpu-hook`
+(a hooked mesh lit on the CPU; `not-mesh-gpu=` says why), `blur` (out of
+focus), `see-through`, `cpu` (faces lit on the CPU), and `gpu` only when a
+GPU mesh's look is not all drawn (a picture on a mesh without uvs).
+
+`--vr` runs the game in a simulated Quest (both eyes' fields of view as
+OpenXR gives them, 64 mm apart; a game without game.json `"xr"` goes into VR
+as if its VR button were pressed) and paints both eyes side by side as the
+Quest app does: one multiview pass (OVR_multiview2, which Mesa has too) when
+the eyes allow it, otherwise each eye on its own, and says which and why:
+
+```
+1.00s Quest: each eye on its own: out of focus (blur): pad
+```
+
+A blurred, cloudy or CPU-lit hooked mesh, or a draw stream (planets, stars,
+a globe), ends the one pass for the whole view.
+
+The same `[R3D]` lines are written to the log when they change (never every
+frame) by `rg run`, by a dev session (`scripts/dev.sh`, after the first file
+sent) and on the Quest with `adb shell setprop debug.rg.paths 1` (logcat).
+A normal run notes nothing.
 
 ## rg rec
 

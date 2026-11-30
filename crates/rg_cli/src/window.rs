@@ -515,6 +515,8 @@ pub fn run(o: RunOpts, mut e: Engine) -> i32 {
     }
     e.gl3d = true;
     e.gl_all = true;
+    // the 3D meshes off the GPU path and why, printed as they change ([R3D] lines)
+    e.diag_paths = true;
     let root = PathBuf::from(&o.games);
     let root = root.canonicalize().unwrap_or(root);
     // scripts/dev.sh alongside: the same saves to a phone or a Quest on adb
