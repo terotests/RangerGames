@@ -20,6 +20,7 @@
 
 mod scaffold;
 mod rec;
+mod globes;
 mod shot;
 mod window;
 

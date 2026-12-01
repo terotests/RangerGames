@@ -38,8 +38,12 @@ rg shot games mygame --at 5 --vr                                   # a Quest's t
   the Quest and the web (by default; `?gl=0` is the old Canvas painter): shaders, meshes, normal maps, shadows,
   clouds, particles, blur. Pictures (PNG, JPEG, WebP) and text (a system font,
   colour emoji from Noto Color Emoji / Apple Color Emoji) are drawn here.
-  Globes and liquid splats (painted by the web's and Android's own painters)
-  are left out.
+  Globes are painted with the engine's globe shader (globe.fs, a ray a
+  pixel, as the web paints them; a game's own surface shader and the
+  phone's mesh for the ground close by are not used). Liquid splats are
+  left out.
+- `--no-gpu-meshes`: meshes face by face on the CPU (the web's `?gpumesh=0`,
+  the phone's `debug.rg.gpumesh 0`), to compare with the GPU path.
 - `--size WxH` (dp; default the game's own size), `--dpr D` (pixels per dp),
   `--msaa N` (4; 0 = none), `--bg #rrggbb`, `--every-frame` (paint every
   frame, not only the pictures' and the two before each).
