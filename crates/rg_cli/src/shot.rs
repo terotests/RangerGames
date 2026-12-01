@@ -8,8 +8,8 @@
 //! on a Mac, from an installed Chrome. An offscreen pbuffer is the surface.
 //!
 //! Pictures (PNG, JPEG, WebP) are decoded here and text is written with a
-//! system font (fontdue); globes and liquid splats (drawn by the web's and
-//! Android's own painters) are left out.
+//! system font (fontdue); globes with the engine's globe shader (globes.rs,
+//! as the web paints them); liquid splats are left out.
 
 use rg_engine::Engine;
 use rg_gl::gl;
@@ -520,8 +520,14 @@ impl rg_gl::Host for ShotHost<'_> {
         gl::tex_sub_image(x, y, w, h, &px);
         true
     }
-    fn globes(&mut self, _nums: &[f32], _strings: &[String], _from: usize, _to: usize, _px: f32) -> Option<rg_gl::Globes> {
-        None
+    fn globes(&mut self, nums: &[f32], strings: &[String], from: usize, to: usize, px: f32) -> Option<rg_gl::Globes> {
+        let files = self.files;
+        let decode = |path: &str| -> Option<(u32, u32, Vec<u8>)> {
+            let p = path.split('?').next().unwrap_or(path);
+            let bytes = if files.exists(p) { files.read(p) } else { std::fs::read(p).unwrap_or_default() };
+            decode_image(&bytes)
+        };
+        crate::globes::paint(nums, strings, from, to, px, &decode)
     }
 }
 
@@ -568,6 +574,8 @@ pub struct Opts {
     pub vr: bool,
     /// print how each 3D mesh is drawn and why not on the GPU path ([R3D] lines)
     pub paths: bool,
+    /// meshes face by face on the CPU (the web's ?gpumesh=0, the phone's debug.rg.gpumesh 0), to compare
+    pub no_gpu_meshes: bool,
 }
 
 /// A Quest-like headset: each eye's field of view as OpenXR gives it
@@ -640,6 +648,9 @@ fn paint_eyes(e: &mut Engine, renderer: &mut rg_gl::Renderer, target: &Option<Ta
         renderer.meshes.set_gpu(&e.scene.mgpu);
         renderer.meshes.set_gdraws(&e.scene.gdraws, &e.scene.genv);
         renderer.upload_mesh_pictures(&mut host);
+        if let Some(v) = e.xr_eye_view(ew) {
+            crate::globes::set_view(v[3], v[4]);
+        }
         let stream = e.xr_eye_view(ew).map(|v| rg_gl::EyeStream {
             host: &mut host,
             nums: &e.xr_draw.nums,
@@ -662,12 +673,13 @@ fn paint_eyes(e: &mut Engine, renderer: &mut rg_gl::Renderer, target: &Option<Ta
 pub fn usage() -> &'static str {
     "rg shot <games dir> <game> [--at S[,S…]] [--out file.png] [--size WxH] [--dpr D]\n\
      \x20      [--tap x,y@S]… [--key K@S]… [--set key=json]… [--sheet] [--msaa N]\n\
-     \x20      [--every-frame] [--bench N] [--bg #rrggbb] [--json] [--vr] [--paths]\n\
+     \x20      [--every-frame] [--bench N] [--bg #rrggbb] [--json] [--vr] [--paths] [--no-gpu-meshes]\n\
      \x20 runs the game headless at 60 fps steps to each moment S (seconds) and paints\n\
      \x20 that frame with the engine's GL renderer into a PNG; prints frame times\n\
      \x20 --vr: a simulated Quest; both eyes side by side, and whether the Quest paints\n\
      \x20      them in one multiview pass or why not\n\
-     \x20 --paths: how each 3D mesh is drawn and why not on the GPU path ([R3D] lines)"
+     \x20 --paths: how each 3D mesh is drawn and why not on the GPU path ([R3D] lines)\n\
+     \x20 --no-gpu-meshes: meshes face by face on the CPU (to compare with the GPU path)"
 }
 
 fn hex_color(s: &str) -> Option<[f32; 3]> {
@@ -701,6 +713,7 @@ pub fn parse(args: &[String]) -> Result<Opts, String> {
         json: false,
         vr: false,
         paths: false,
+        no_gpu_meshes: false,
     };
     let mut i = 2;
     let val = |i: usize| args.get(i + 1).cloned().ok_or_else(|| format!("{} needs a value", args[i]));
@@ -778,6 +791,10 @@ pub fn parse(args: &[String]) -> Result<Opts, String> {
                 o.paths = true;
                 i += 1;
             }
+            "--no-gpu-meshes" => {
+                o.no_gpu_meshes = true;
+                i += 1;
+            }
             a => return Err(format!("rg shot: unknown option {}\n{}", a, usage())),
         }
     }
@@ -817,6 +834,7 @@ pub fn run(o: &Opts, mut e: Engine) -> i32 {
     e.gl3d = true;
     e.gl_all = true;
     e.diag_paths = o.paths || o.vr;
+    e.gpu_meshes = !o.no_gpu_meshes;
     if o.vr {
         e.xr_input(r#"{"event":"caps","vr":true,"always":true}"#);
     }
@@ -882,6 +900,7 @@ pub fn run(o: &Opts, mut e: Engine) -> i32 {
         renderer.meshes.set_gdraws(&e.scene.gdraws, &e.scene.genv);
         renderer.blur.set(&e.scene.btris, &e.scene.blurs);
         renderer.clouds.set(&e.scene.cloudv);
+        crate::globes::set_view(e.ui.width as f32, e.ui.height as f32);
         let mut host = ShotHost { files: &e.vfs, font: &font, bad };
         let bg = o.background;
         renderer.render(&mut host, &e.draw.nums, &e.draw.strings, &e.scene.tris, &e.scene.ptris, &e.scene.plights, &v, [bg[0], bg[1], bg[2], 1.0]);
