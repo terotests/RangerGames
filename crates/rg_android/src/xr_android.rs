@@ -288,7 +288,10 @@ mod quest {
         head: xr::Space,
         blend: xr::EnvironmentBlendMode,
         eyes: Vec<Eye>,
-        /// both eyes in one pass instead of `eyes` (`adb shell setprop debug.rg.multiview 0`: off)
+        /// both eyes in one pass instead of `eyes`: off by default, `adb shell
+        /// setprop debug.rg.multiview 1` turns it on (experimental: on the Quest
+        /// 3 an eye painted on its own into the two-layer image showed only
+        /// what is drawn without depth, the planets; the meshes were lost)
         mv: Option<Multiview>,
         /// the eye images are sRGB: write the painter's colours unconverted
         srgb: bool,
@@ -392,7 +395,7 @@ mod quest {
             if vcv.len() == 2
                 && vcv[0].recommended_image_rect_width == vcv[1].recommended_image_rect_width
                 && vcv[0].recommended_image_rect_height == vcv[1].recommended_image_rect_height
-                && prop_int(b"debug.rg.multiview\0", 1) != 0
+                && prop_int(b"debug.rg.multiview\0", 0) != 0
                 && rg_gl::gl::has_extension("GL_OVR_multiview2")
                 && (samples < 2 || rg_gl::gl::has_extension("GL_OVR_multiview_multisampled_render_to_texture"))
             {
