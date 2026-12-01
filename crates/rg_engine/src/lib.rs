@@ -417,6 +417,7 @@ pub struct Engine {
     pub diag_paths: bool,
     /// the last state written to the log by `diag_paths`
     diag_last: String,
+    diag_mv: String,
 }
 
 impl Engine {
@@ -458,6 +459,7 @@ impl Engine {
             xr_mv_why: String::new(),
             diag_paths: false,
             diag_last: String::new(),
+            diag_mv: String::new(),
             commands: Vec::new(),
             error: String::new(),
             log: Vec::new(),
@@ -781,6 +783,7 @@ impl Engine {
         let id = if id.is_empty() { self.launcher.clone() } else { id.to_string() };
         self.scene = scene3d::Scene::new();
         self.diag_last.clear();
+        self.diag_mv.clear();
         *self.world.borrow_mut() = fiber::World::new();
         self.fluid = fluid::Sim::new();
         self.measure = Vec::new();
@@ -1158,14 +1161,21 @@ impl Engine {
 
     /// `diag_paths`: the report into the log when what it says (not its counts) changed.
     fn note_paths(&mut self, multiview: Option<bool>) {
-        let mut key: String = self.scene.paths.iter().map(|n| format!("{}|{}|{}|{};", n.id, n.path, n.why, n.why_hook)).collect();
-        if let Some(m) = multiview {
-            key.push_str(&format!("mv{}{}", m, self.xr_mv_why));
-        }
-        if key == self.diag_last {
+        // (the flat frame's report and a headset eye's are kept apart: a game
+        // drawing both each frame logged every frame)
+        let key: String = self.scene.paths.iter().map(|n| format!("{}|{}|{}|{};", n.id, n.path, n.why, n.why_hook)).collect();
+        let mv = multiview.map(|m| format!("mv{}{}", m, self.xr_mv_why));
+        let same_mv = match &mv {
+            Some(m) => *m == self.diag_mv,
+            None => true,
+        };
+        if key == self.diag_last && same_mv {
             return;
         }
         self.diag_last = key;
+        if let Some(m) = mv {
+            self.diag_mv = m;
+        }
         for l in self.render_report(multiview).lines() {
             self.log.push(l.to_string());
         }
