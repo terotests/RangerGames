@@ -970,6 +970,11 @@ impl Engine {
             // the host draws detail windows (rg.detail): with rg.terrain, also their own heights
             member("detail", Json::Bool(self.detail)),
         ]);
+        // the next game started in this run gets another seed: the phone app
+        // seeds once when it opens and stays open for days, so without this
+        // every game shuffled the same way each time it was opened
+        self.seed = (self.seed.rem_euclid(2147483647) * 16807) % 2147483647;
+        if self.seed == 0 { self.seed = 1; }
         let r = s.call("__start", arg.write());
         self.log.extend(s.take_output());
         match r {

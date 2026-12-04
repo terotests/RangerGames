@@ -76,6 +76,11 @@ function newGame(aiTeam: string) {
   players = [];
   const order: Team[] = aiTeam === "ilves" ? ["tappara", "ilves"] : ["ilves", "tappara"];
   for (const team of order) players.push({ team: team, node: ARENA, money: START_MONEY, malja: false, makkara: 0, winMakkara: false, jail: false, ai: team === aiTeam, started: false });
+  // a new layout every game, also on an app that has stayed open (the host
+  // seeds rg.random once): mix in a count of the games started, kept saved
+  const plays = (parseInt(rg.load("plays", "0"), 10) || 0) + 1;
+  rg.save("plays", String(plays));
+  rg.seed(rg.random() * 2147483646 + plays * 104729);
   const bag = rg.shuffle(TOKENS.slice());
   tokens = [];
   let k = 0;
