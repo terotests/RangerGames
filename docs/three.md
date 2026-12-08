@@ -105,6 +105,45 @@ Geometries (three.js's constructor `args` and defaults): `box`, `plane`,
 `capsule`, `tetrahedron`, `octahedron`, `icosahedron`, `dodecahedron`
 (`…Geometry`).
 
+### Your own geometry (BufferGeometry)
+
+A shape the built-in geometries can't make (a road with its curves, a
+ribbon, terrain) is three.js's `BufferGeometry`: corners (`position`, x y z
+each), optional `normal` and `color` (r g b in linear light, or r g b a),
+and an optional `index` (three corners a triangle; without it every three
+corners are one). The engine keeps the arrays: they are sent once, and again
+only after `setAttribute`, `setIndex` or `attribute.needsUpdate = true`.
+Without normals the engine makes smooth ones (the faces around a corner,
+weighted by area); `computeVertexNormals()` does the same in the game.
+Corner colours show with `vertexColors` on the material (times its `color`).
+
+```tsx
+import * as THREE from "three";
+const geo = new THREE.BufferGeometry();
+geo.setAttribute("position", new THREE.Float32BufferAttribute([-1, 0, 0, 1, 0, 0, 0, 1.5, 0], 3));
+geo.setAttribute("color", new THREE.Float32BufferAttribute([1, 0, 0, 0, 1, 0, 0, 0, 1], 3));
+
+// in view():
+<mesh geometry={geo}><meshBasicMaterial vertexColors side={THREE.DoubleSide} /></mesh>
+```
+
+React Three Fiber's form works too (one geometry per `position` array,
+sent once):
+
+```tsx
+<mesh>
+  <bufferGeometry>
+    <bufferAttribute attach="attributes-position" args={[positions, 3]} />
+    <bufferAttribute attach="index" args={[indices, 1]} />
+  </bufferGeometry>
+  <meshStandardMaterial color="#3366ff" />
+</mesh>
+```
+
+Build big shapes in pieces (a road in 100-unit chunks) and put in the view
+only the pieces near the camera; `geo.dispose()` frees one that is not
+needed again. Taps reach these meshes like any other.
+
 Materials: `meshStandardMaterial`, `meshLambertMaterial`,
 `meshPhongMaterial` (lit), `meshBasicMaterial` (unlit), `meshNormalMaterial`;
 props `color`, `emissive`, `emissiveIntensity`, `side` (`THREE.DoubleSide`),
@@ -314,7 +353,8 @@ mixer.addEventListener("marker", (e) => {
 
 `Vector2`, `Vector3` (the common methods), `MathUtils`, `Clock`,
 `GLTFLoader`, `AnimationClip`, `AnimationMixer`, `AnimationAction`,
-`Raycaster`, `LoopOnce`, `LoopRepeat`, `LoopPingPong`, `FrontSide`,
+`Raycaster`, `BufferGeometry`, `BufferAttribute`, `Float32BufferAttribute`,
+`Uint16BufferAttribute`, `Uint32BufferAttribute`, `LoopOnce`, `LoopRepeat`, `LoopPingPong`, `FrontSide`,
 `BackSide`, `DoubleSide`. `import * as THREE from "three"` and
 `import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js"` work, and
 `THREE` is also a global.

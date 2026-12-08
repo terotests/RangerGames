@@ -418,3 +418,59 @@ fn a_see_through_backdrop_stays_before_the_jsx_world() {
     // the backdrop is at the far end of the see-through depths, so the world is drawn over it
     assert!(tris[red][2] > 2.999 && tris[blue][2] < 2.999);
 }
+
+#[test]
+fn a_games_own_buffer_geometry_draws_picks_and_updates() {
+    // a quad built in the game: <mesh geometry={geo}> on the left, the same
+    // shape as <bufferGeometry> children on the right; moving the left one's
+    // corners (needsUpdate) moves what is picked
+    let mut e = engine(r##"
+        import * as THREE from "three";
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.Float32BufferAttribute([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0], 3));
+        geo.setAttribute("color", new THREE.Float32BufferAttribute([1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0], 3));
+        geo.setIndex([0, 1, 2, 0, 2, 3]);
+        const pos = new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0]);
+        const idx = new Uint16Array([0, 1, 2, 0, 2, 3]);
+        let frames = 0;
+        function tick() {
+          frames++;
+          if (frames === 2) {
+            const p = geo.getAttribute("position");
+            for (let i = 0; i < p.count; i++) p.setY(i, p.getY(i) + 1.2);
+            p.needsUpdate = true;
+          }
+        }
+        function view() {
+          return <div class="s">
+            <scene3d>
+              <perspectiveCamera position={[0, 0, 5]} fov={50} />
+              <mesh name="own" position={[-1.2, 0, 0]} geometry={geo}>
+                <meshBasicMaterial vertexColors />
+              </mesh>
+              <mesh name="jsx" position={[1.2, 0, 0]}>
+                <bufferGeometry>
+                  <bufferAttribute attach="attributes-position" args={[pos, 3]} />
+                  <bufferAttribute attach="index" args={[idx, 1]} />
+                </bufferGeometry>
+                <meshStandardMaterial color="#3366ff" />
+              </mesh>
+            </scene3d>
+          </div>;
+        }
+    "##);
+    e.start("t").unwrap();
+    e.frame(16.0).unwrap();
+    let w = e.world.borrow();
+    assert!(w.drawn >= 4, "both quads drawn: {}", w.drawn);
+    assert_eq!(w.raycast(60.0, 100.0).first().map(|h| h.get("name").as_str()), Some("own".into()));
+    assert_eq!(w.raycast(140.0, 100.0).first().map(|h| h.get("name").as_str()), Some("jsx".into()));
+    assert!(w.raycast(100.0, 100.0).is_empty(), "nothing between them");
+    drop(w);
+    e.frame(16.0).unwrap();
+    e.frame(16.0).unwrap();
+    let w = e.world.borrow();
+    // the left quad went up by 1.2: its old place is empty, the new one is on it
+    assert!(w.raycast(60.0, 100.0).is_empty());
+    assert_eq!(w.raycast(60.0, 50.0).first().map(|h| h.get("name").as_str()), Some("own".into()));
+}

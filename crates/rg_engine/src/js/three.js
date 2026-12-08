@@ -13,7 +13,9 @@
 //   needs: GLTFLoader (also from "three/addons/loaders/GLTFLoader.js"),
 //   AnimationMixer and AnimationAction with three.js's play / fadeIn /
 //   crossFadeTo / setLoop / "finished" and "loop" events, Raycaster, Vector2,
-//   Vector3, MathUtils, Clock and the constants (LoopOnce, DoubleSide, …).
+//   Vector3, MathUtils, Clock, BufferGeometry / BufferAttribute (a game's own
+//   shapes: <mesh geometry={geo}> or <bufferGeometry> children) and the
+//   constants (LoopOnce, DoubleSide, …).
 //
 // Models are parsed and posed in Rust (gltf.rs); here a model is a handle
 // ({ __model: src, __inst }) and a mixer keeps three.js's action state,
@@ -25,11 +27,76 @@ var __scene3d = null;        // this frame's serialized <scene3d>
 var __orbit = { cfg: null, seen: null, st: null, drag: null };
 var __down3d = {};           // pointer -> the 3D handler id it went down on
 var __modelInst = 0;
+var __geoIds = 0;
+var __jsxGeos = [];          // <bufferGeometry> elements' geometries, by their position array
 
 function __sync(req) {
   if (typeof __hostSync !== "function") return null;
   var t = __hostSync(JSON.stringify(req));
   try { return JSON.parse(t); } catch (e) { return null; }
+}
+
+// ---- a game's own geometry (THREE.BufferGeometry) ----
+
+function __geoArr(a, n) {
+  var out = new Array(n === undefined ? a.length : n);
+  for (var i = 0; i < out.length; i++) out[i] = a[i];
+  return out;
+}
+
+// Sends a BufferGeometry's attributes to the engine when they are new or
+// changed (setAttribute, setIndex, attribute.needsUpdate = true); answers
+// the id the <scene3d> tree names it by.
+function __geoSend(g) {
+  var names = ["position", "normal", "color"];
+  for (var i = 0; i < names.length; i++) {
+    var at = g.attributes[names[i]];
+    if (at && at.needsUpdate) { at.needsUpdate = false; g.__dirty = true; }
+  }
+  if (g.index && g.index.needsUpdate) { g.index.needsUpdate = false; g.__dirty = true; }
+  if (!g.__dirty) return g.__id;
+  var pos = g.attributes.position;
+  if (!pos) return g.__id;
+  var req = { op: "geometry", id: g.__id, position: __geoArr(pos.array, pos.count * 3) };
+  var nr = g.attributes.normal, col = g.attributes.color;
+  if (nr) req.normal = __geoArr(nr.array, nr.count * 3);
+  if (col) { req.color = __geoArr(col.array, col.count * col.itemSize); req.colorSize = col.itemSize; }
+  if (g.index) req.index = __geoArr(g.index.array, g.index.count);
+  var r = __sync(req);
+  if (r && r.error) throw new Error("BufferGeometry: " + r.error);
+  g.__dirty = false;
+  return g.__id;
+}
+
+// <bufferGeometry> with <bufferAttribute attach="attributes-position" args={[array, 3]} />
+// (and attributes-normal, attributes-color, index) children, as React Three
+// Fiber writes it: one THREE.BufferGeometry per position array, sent once
+function __serBufferGeometry(n) {
+  var list = [];
+  (function flat(k) { for (var i = 0; i < k.length; i++) { if (Array.isArray(k[i])) flat(k[i]); else if (k[i] && k[i].type === "bufferAttribute") list.push(k[i]); } })(n.children || []);
+  var attrs = {}, index = null;
+  for (var i = 0; i < list.length; i++) {
+    var p = list[i].props || {};
+    var args = p.args || [p.array, p.itemSize];
+    var att = String(p.attach || "");
+    if (!args[0]) continue;
+    if (att === "index") index = args[0];
+    else if (att.slice(0, 11) === "attributes-") attrs[att.slice(11)] = [args[0], args[1] || 3];
+  }
+  if (!attrs.position) return null;
+  var g = null;
+  for (var j = 0; j < __jsxGeos.length; j++) if (__jsxGeos[j].a === attrs.position[0]) { g = __jsxGeos[j].g; break; }
+  if (!g) {
+    g = new THREE.BufferGeometry();
+    __jsxGeos.push({ a: attrs.position[0], g: g });
+    if (__jsxGeos.length > 512) __jsxGeos.shift();
+  }
+  for (var name in attrs) {
+    var cur = g.attributes[name];
+    if (!cur || cur.array !== attrs[name][0]) g.setAttribute(name, new THREE.BufferAttribute(attrs[name][0], attrs[name][1]));
+  }
+  if (index && (!g.index || g.index.array !== index)) g.setIndex(index);
+  return { t: "bufferGeometry", a: { buffer: __geoSend(g) } };
 }
 
 // ---- serializing <scene3d> ----
@@ -45,6 +112,7 @@ function __ser3list(kids, out) {
 
 function __ser3(n) {
   if (n === null || n === undefined || typeof n !== "object" || typeof n.type !== "string") return null;
+  if (n.type === "bufferGeometry") return __serBufferGeometry(n);
   var e = { t: n.type };
   var p = n.props || {};
   var a = {};
@@ -57,6 +125,8 @@ function __ser3(n) {
       __handlers[e.id + ":" + k.slice(2).toLowerCase()] = v;
     } else if (k === "id") {
       e.id = String(v);
+    } else if (k === "geometry" && v && v.isBufferGeometry) {
+      a.geometry = { buffer: __geoSend(v) };   // <mesh geometry={geo}>
     } else if (k === "object" && v && v.__model) {
       a.object = { model: v.__model, inst: v.__inst, anim: v.__mixer ? v.__mixer.__state() : [] };
     } else if (v && typeof v === "object" && typeof v.toArray === "function") {
@@ -257,6 +327,76 @@ globalThis.THREE = (function () {
     var clips = Array.isArray(list) ? list : (list && list.animations) || [];
     for (var i = 0; i < clips.length; i++) if (clips[i].name === name) return clips[i];
     return null;
+  };
+
+  // ---- BufferGeometry: a game's own shape (a road, terrain, a ribbon) ----
+  // three.js's API: setAttribute("position" | "normal" | "color", attr),
+  // setIndex, computeVertexNormals, attribute.needsUpdate = true after a
+  // change, dispose. The engine keeps the arrays; <mesh geometry={geo}>
+  // (or <bufferGeometry> children) draws them. Without a normal attribute
+  // the engine makes smooth normals; colours show with vertexColors.
+  function BufferAttribute(array, itemSize, normalized) {
+    this.array = array; this.itemSize = itemSize || 3; this.normalized = !!normalized;
+    this.count = Math.floor(array.length / this.itemSize); this.needsUpdate = false; this.isBufferAttribute = true;
+  }
+  BufferAttribute.prototype = {
+    getX: function (i) { return this.array[i * this.itemSize]; },
+    getY: function (i) { return this.array[i * this.itemSize + 1]; },
+    getZ: function (i) { return this.array[i * this.itemSize + 2]; },
+    getW: function (i) { return this.array[i * this.itemSize + 3]; },
+    setX: function (i, v) { this.array[i * this.itemSize] = v; return this; },
+    setY: function (i, v) { this.array[i * this.itemSize + 1] = v; return this; },
+    setZ: function (i, v) { this.array[i * this.itemSize + 2] = v; return this; },
+    setXY: function (i, x, y) { var k = i * this.itemSize; this.array[k] = x; this.array[k + 1] = y; return this; },
+    setXYZ: function (i, x, y, z) { var k = i * this.itemSize; this.array[k] = x; this.array[k + 1] = y; this.array[k + 2] = z; return this; },
+    setXYZW: function (i, x, y, z, w) { var k = i * this.itemSize; this.array[k] = x; this.array[k + 1] = y; this.array[k + 2] = z; this.array[k + 3] = w; return this; },
+    set: function (values, offset) { offset = offset || 0; for (var i = 0; i < values.length; i++) this.array[offset + i] = values[i]; return this; },
+    setUsage: function () { return this; }
+  };
+  function Float32BufferAttribute(a, n, norm) { return new BufferAttribute(new Float32Array(a), n, norm); }
+  function Uint16BufferAttribute(a, n) { return new BufferAttribute(new Uint16Array(a), n); }
+  function Uint32BufferAttribute(a, n) { return new BufferAttribute(new Uint32Array(a), n); }
+
+  function BufferGeometry() {
+    this.__id = "__g" + (++__geoIds); this.__dirty = true;
+    this.attributes = {}; this.index = null; this.isBufferGeometry = true; this.type = "BufferGeometry"; this.userData = {};
+  }
+  BufferGeometry.prototype = {
+    setAttribute: function (name, attr) { this.attributes[name] = attr; this.__dirty = true; return this; },
+    getAttribute: function (name) { return this.attributes[name]; },
+    deleteAttribute: function (name) { delete this.attributes[name]; this.__dirty = true; return this; },
+    hasAttribute: function (name) { return this.attributes[name] !== undefined; },
+    setIndex: function (index) {
+      this.index = index === null ? null : (index.isBufferAttribute ? index : new BufferAttribute(index.length > 65535 ? new Uint32Array(index) : new Uint16Array(index), 1));
+      this.__dirty = true; return this;
+    },
+    getIndex: function () { return this.index; },
+    setFromPoints: function (pts) {
+      var a = new Float32Array(pts.length * 3);
+      for (var i = 0; i < pts.length; i++) { a[i * 3] = pts[i].x; a[i * 3 + 1] = pts[i].y; a[i * 3 + 2] = pts[i].z || 0; }
+      return this.setAttribute("position", new BufferAttribute(a, 3));
+    },
+    // smooth normals: the faces around each corner, weighted by their area
+    computeVertexNormals: function () {
+      var p = this.attributes.position; if (!p) return;
+      var n = new Float32Array(p.count * 3), pa = p.array, ix = this.index ? this.index.array : null;
+      var tc = ix ? this.index.count : p.count;
+      for (var t = 0; t + 2 < tc; t += 3) {
+        var a = ix ? ix[t] : t, b = ix ? ix[t + 1] : t + 1, c = ix ? ix[t + 2] : t + 2;
+        var ux = pa[b * 3] - pa[a * 3], uy = pa[b * 3 + 1] - pa[a * 3 + 1], uz = pa[b * 3 + 2] - pa[a * 3 + 2];
+        var vx = pa[c * 3] - pa[a * 3], vy = pa[c * 3 + 1] - pa[a * 3 + 1], vz = pa[c * 3 + 2] - pa[a * 3 + 2];
+        var fx = uy * vz - uz * vy, fy = uz * vx - ux * vz, fz = ux * vy - uy * vx;
+        var k = [a, b, c];
+        for (var j = 0; j < 3; j++) { n[k[j] * 3] += fx; n[k[j] * 3 + 1] += fy; n[k[j] * 3 + 2] += fz; }
+      }
+      for (var i = 0; i < p.count; i++) {
+        var l = Math.sqrt(n[i * 3] * n[i * 3] + n[i * 3 + 1] * n[i * 3 + 1] + n[i * 3 + 2] * n[i * 3 + 2]) || 1;
+        n[i * 3] /= l; n[i * 3 + 1] /= l; n[i * 3 + 2] /= l;
+      }
+      this.setAttribute("normal", new BufferAttribute(n, 3));
+    },
+    computeBoundingBox: function () {}, computeBoundingSphere: function () {},
+    dispose: function () { __sync({ op: "disposeGeometry", id: this.__id }); this.__dirty = true; }
   };
 
   // a model in the world: put it in the view with <primitive object={model} />
@@ -472,6 +612,9 @@ globalThis.THREE = (function () {
     REVISION: "rg", Vector2: Vector2, Vector3: Vector3, MathUtils: MathUtils, Clock: Clock,
     GLTFLoader: GLTFLoader, AnimationClip: AnimationClip, AnimationMixer: AnimationMixer, AnimationAction: AnimationAction,
     Raycaster: Raycaster,
+    BufferGeometry: BufferGeometry, BufferAttribute: BufferAttribute, Float32BufferAttribute: Float32BufferAttribute,
+    Uint16BufferAttribute: Uint16BufferAttribute, Uint32BufferAttribute: Uint32BufferAttribute,
+    StaticDrawUsage: 35044, DynamicDrawUsage: 35048,
     LoopOnce: LoopOnce, LoopRepeat: LoopRepeat, LoopPingPong: LoopPingPong,
     FrontSide: 0, BackSide: 1, DoubleSide: 2
   };
