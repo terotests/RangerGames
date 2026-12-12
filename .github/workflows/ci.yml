@@ -112,10 +112,21 @@ jobs:
           path: games/_voice
           key: voice-${{ hashFiles('voice/**', 'crates/rg_voice/**', 'scripts/build-voice.sh', 'scripts/setup-piper.sh') }}
           restore-keys: voice-
+      # the same Chatterbox clips as the phone build: without them the web and
+      # the playground said every clip with Piper. Cloned outside .deps so the
+      # cargo cache above does not carry their ~600 MB.
+      - name: Chatterbox clips (branch voice-clips, made by the Voice workflow)
+        run: |
+          git clone --depth 1 --branch voice-clips "https://github.com/${{ github.repository }}.git" "$RUNNER_TEMP/voice-clips" \
+            && echo "RG_VOICE_CLIPS=$RUNNER_TEMP/voice-clips/chatterbox" >> "$GITHUB_ENV" \
+            || echo "no voice-clips branch yet: Piper says every clip"
       - name: wasm-opt for the web engine (build-web.sh uses it when present)
         run: sudo apt-get install -y binaryen
       - name: Web build (public games only, for GitHub Pages)
-        run: RG_PUBLIC=1 bash scripts/build-web.sh
+        run: |
+          RG_PUBLIC=1 bash scripts/build-web.sh
+          # GitHub Pages allows ~1 GB per site
+          du -sh dist/web dist/web/games/_voice || true
       # only main publishes: a PR's ~700 MB upload would take time for nothing
       - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
