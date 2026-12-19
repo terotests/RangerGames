@@ -521,13 +521,13 @@ function builtinFor(o: Offer) {
 }
 
 // a game on the list that is not downloaded, or is newer than the downloaded
-// one; one the app came with only when the list's is newer (an add-on only
-// once its game is there)
+// one; not one the app came with (the list's date is when it was accepted,
+// not when it changed: 42 of 50 such games looked newer, 2026-12-19); an
+// add-on only once its game is there
 function wanted(o: Offer) {
   const have = installed(o.id);
   if (have && (have.store.version || 0) >= o.version) return false;
-  const b = have ? null : builtinFor(o);
-  if (b && stamp(o.updated) <= stamp(b.updated)) return false;
+  if (!have && builtinFor(o)) return false;
   return o.kind !== "addon" || games.some((g) => g.id === o.extends) || queue.indexOf(o.extends || "") >= 0;
 }
 
