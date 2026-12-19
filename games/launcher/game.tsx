@@ -57,6 +57,10 @@ let storeState = "";           // "loading", "ready", "error"
 let storeNote = "";            // what went wrong last, or what was done
 let busyId = "";               // the game being downloaded
 let busyDone = 0, busyTotal = 0;
+// "Lataa kaikki": the games still to download one after another, and how
+// the run is going
+let queue: string[] = [];
+let batchAll = 0, batchDone = 0, batchFailed = 0;
 // Scrolling: a page taller than the screen moves with a finger or mouse drag
 // (a flick keeps it going a moment) and with the mouse wheel. A drag that
 // moved more than DRAG_SLOP is not a tap, so it does not open the tile it
@@ -477,6 +481,7 @@ function onStore(ev: any) {
     if (ev.id === busyId) { busyDone = ev.done; busyTotal = ev.total; }
   } else if (ev.type === "installed") {
     busyId = "";
+    if (batchAll) { batchDone++; nextInQueue(); return; }
     storeNote = "✅ " + gameName(ev.id) + rg.t(" on ladattu! Löydät sen pelivalikosta.", " is downloaded! You find it in the game menu.", " ¡descargado! Lo encuentras en el menú.");
     // it replaces a game the app came with: ask once which one to show
     const g = installed(ev.id), b = g ? baseOf(g) : null;
@@ -491,6 +496,7 @@ function onStore(ev: any) {
     const e = STORE_ERRORS[ev.reason] || STORE_ERRORS["http"];
     if (!ev.id) storeState = "error";
     if (ev.id === busyId) busyId = "";
+    if (batchAll && ev.id) { batchFailed++; nextInQueue(); return; }
     storeNote = rg.t(e[0], e[1], e[2]);
     rg.sound("wrong");
   }
@@ -503,6 +509,68 @@ function installOffer(o: Offer) {
   busyId = o.id; busyDone = 0; busyTotal = o.bytes; storeNote = "";
   rg.sound("click"); rg.vibrate(15);
   rg.store.install(o);
+}
+
+// a game on the list that is not downloaded, or is newer than the downloaded
+// one (an add-on only once its game is there)
+function wanted(o: Offer) {
+  const have = installed(o.id);
+  if (have && (have.store.version || 0) >= o.version) return false;
+  return o.kind !== "addon" || games.some((g) => g.id === o.extends) || queue.indexOf(o.extends || "") >= 0;
+}
+
+function loadAll() {
+  if (busyId) return;
+  const list = offers.filter((o) => wanted(o));
+  // games first, then the add-ons that need them
+  queue = list.filter((o) => o.kind !== "addon").concat(list.filter((o) => o.kind === "addon")).map((o) => o.id);
+  batchAll = queue.length; batchDone = 0; batchFailed = 0; storeNote = "";
+  rg.sound("click"); rg.vibrate(15);
+  nextInQueue();
+}
+
+function stopAll() { queue = []; rg.sound("click"); }
+
+function nextInQueue() {
+  while (queue.length) {
+    const id = queue.shift() as string;
+    const o = offers.filter((x) => x.id === id)[0];
+    if (o && wanted(o)) {
+      busyId = o.id; busyDone = 0; busyTotal = o.bytes;
+      rg.store.install(o);
+      return;
+    }
+  }
+  // the run is over
+  storeNote = batchFailed
+    ? "⚠️ " + rg.t("Ladattiin " + batchDone + ", " + batchFailed + " ei onnistunut. Yritä uudelleen.", "Downloaded " + batchDone + ", " + batchFailed + " failed. Try again.", "Descargados " + batchDone + ", " + batchFailed + " fallaron. Reintenta.")
+    : "✅ " + rg.t("Kaikki ladattu (" + batchDone + ")! Löydät ne pelivalikosta.", "All downloaded (" + batchDone + ")! You find them in the game menu.", "¡Todo descargado (" + batchDone + ")! Están en el menú.");
+  batchAll = 0;
+  if (batchDone) { rg.sound("win"); rg.vibrate([40, 60, 40]); rg.celebrate(width / 2, 160, { big: true }); } else rg.sound("wrong");
+}
+
+function LoadAllPanel() {
+  if (storeState !== "ready") return null;
+  if (batchAll) {
+    const pct = busyTotal > 0 ? Math.min(100, Math.floor((100 * busyDone) / busyTotal)) : 0;
+    return (
+      <div className="panel">
+        <div className="ptitle">{"⬇ " + rg.t("Ladataan ", "Downloading ", "Descargando ") + Math.min(batchAll, batchDone + batchFailed + 1) + " / " + batchAll}</div>
+        <div className="pnote">{gameName(busyId) + " · " + pct + " %"}</div>
+        {queue.length ? <div className="nbtn grey" id="stop-all" onClick={tap(() => stopAll())}>⏹ {rg.t("Lopeta tämän jälkeen", "Stop after this one", "Parar después de este")}</div> : null}
+      </div>
+    );
+  }
+  const list = offers.filter((o) => wanted(o));
+  if (!list.length) return <div className="phint">✔️ {rg.t("Kaikki pelit on ladattu ja ajan tasalla.", "All games are downloaded and up to date.", "Todos los juegos están descargados y al día.")}</div>;
+  const bytes = list.reduce((a, o) => a + (o.bytes || 0), 0);
+  const updates = list.filter((o) => installed(o.id)).length;
+  return (
+    <div className="panel">
+      <div className={busyId ? "nbtn pink dim" : "nbtn pink"} id="load-all" onClick={tap(() => loadAll())}>⬇ {rg.t("Lataa kaikki uudet", "Download all new", "Descargar todos")} ({list.length})</div>
+      <div className="pnote">{(updates ? updates + rg.t(" päivitystä, ", " updates, ", " actualizaciones, ") : "") + mb(bytes)}</div>
+    </div>
+  );
 }
 
 function removeGame(id: string) {
@@ -571,6 +639,7 @@ function StorePage() {
     </div>,
     storeNote && storeState !== "error" ? <div className="phint">{storeNote}</div> : null,
     storeState === "ready" ? <div className="phint">{rg.t("Ladattu peli toimii ilman verkkoa.", "A downloaded game plays offline.", "Un juego descargado funciona sin conexión.")}</div> : null,
+    LoadAllPanel(),
     body,
     // installed games no longer in the list: can still be played or removed
     mine.length && storeState === "ready" ? <div className="panel">
