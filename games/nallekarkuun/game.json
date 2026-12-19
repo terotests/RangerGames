@@ -1,0 +1,16 @@
+{
+  "name": "Nalle karkuun",
+  "description": "Liukupalapeli: siirrä palikoita ja auta iso nalle ulos laatikon aukosta. 24 tasoa helposta mestariin.",
+  "icon": "🧸",
+  "color": "#e2552e",
+  "players": "1",
+  "width": 360,
+  "section": "aly",
+  "order": 344,
+  "i18n": {
+    "en": {
+      "name": "Teddy escape",
+      "description": "Sliding block puzzle: move the blocks and help the big teddy out of the box. 24 levels from easy to master."
+    }
+  }
+}

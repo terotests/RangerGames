@@ -1,0 +1,43 @@
+.screen { width: 100%; height: 100%; background: linear-gradient(180deg, #061229 0%, #0d2147 60%, #17305e 100%); }
+.flake { position: absolute; background-color: #ffffff; opacity: 0.7; }
+.cord { position: absolute; background-color: #1d5a2c; }
+.halo, .cap, .glass, .shine, .wire, .mini, .head, .sq, .handdot, .hand, .tapfx { position: absolute; }
+.cap { background: linear-gradient(90deg, #8d9399 0%, #e4e7ea 50%, #7b8187 100%); }
+.glass { border-width: 2px; border-style: solid; }
+.shine { background-color: #ffffff; }
+.head { border-width: 3px; border-style: solid; opacity: 0.8; }
+.handdot { width: 44px; height: 44px; border-radius: 22px; background-color: #ffffff; opacity: 0.35; }
+.hand { font-size: 40px; width: 50px; height: 50px; }
+.tapfx { border-width: 3px; border-style: solid; border-color: #ffe066; }
+.frame { position: absolute; border-radius: 16px; background-color: #0a1a35; border-width: 2px; border-style: solid; border-color: #c9a640; }
+
+.menubody { position: absolute; left: 0; top: 54px; width: 100%; align-items: center; }
+.title { font-size: 44px; font-weight: bold; color: #ffe27a; margin-top: 10px; }
+.sub { font-size: 18px; color: #cfe0ff; margin-top: 2px; margin-bottom: 14px; }
+.levels { align-items: center; gap: 10px; }
+.lvrow { flex-direction: row; gap: 10px; }
+.lv { width: 58px; height: 64px; border-radius: 14px; align-items: center; justify-content: center; background-color: #1c3a66; border-width: 2px; border-style: solid; border-color: #3d6aa8; }
+.lv.s3 { background-color: #1f5a3a; border-color: #3fa86a; }
+.lv.s4 { background-color: #1c3a66; border-color: #4a7cc0; }
+.lv.s5 { background-color: #4a2a66; border-color: #8a5cc0; }
+.lv.s6 { background-color: #66302a; border-color: #c0665c; }
+.lv.s7 { background-color: #5e4a12; border-color: #c9a640; }
+.lv.ok { border-color: #ffe27a; }
+.lvnum { font-size: 24px; font-weight: bold; color: #ffffff; }
+.lvsize { font-size: 13px; color: #ffe9a8; }
+.note { font-size: 15px; color: #cfe0ff; margin-top: 12px; }
+
+.bar { position: absolute; left: 0; top: 12px; width: 100%; height: 64px; flex-direction: row; align-items: center; justify-content: space-between; padding-left: 12px; padding-right: 12px; }
+.bartitle { align-items: center; width: 200px; }
+.lvtitle { font-size: 24px; font-weight: bold; color: #ffe27a; }
+.lvinfo { font-size: 15px; color: #cfe0ff; }
+.btn { height: 56px; padding-left: 18px; padding-right: 18px; border-radius: 16px; background-color: #24497e; border-width: 2px; border-style: solid; border-color: #5d8fd6; align-items: center; justify-content: center; color: #ffffff; font-size: 22px; font-weight: bold; }
+.btn.small { width: 60px; padding-left: 0; padding-right: 0; font-size: 26px; }
+.btn.wide { width: 180px; }
+.btn.go { background-color: #1f8a43; border-color: #6fe39a; }
+.bottom { position: absolute; left: 0; width: 100%; align-items: center; }
+.toast { position: absolute; left: 30px; width: 300px; height: 60px; border-radius: 16px; background-color: #fff4c2; color: #4a3500; font-size: 19px; font-weight: bold; align-items: center; justify-content: center; text-align: center; }
+.panel { position: absolute; left: 20px; width: 320px; align-items: center; gap: 10px; }
+.paneltitle { font-size: 24px; font-weight: bold; color: #ffe27a; }
+.panelrow { flex-direction: row; gap: 14px; }
+.katso { position: absolute; width: 160px; height: 30px; border-radius: 15px; background-color: #ffe27a; color: #3a2a00; font-size: 16px; font-weight: bold; align-items: center; justify-content: center; }

@@ -1,0 +1,16 @@
+{
+  "name": "Joulukynttilät",
+  "description": "Sytytä kaikki kynttilät! Napautus vaihtaa kynttilän ja sen naapurit.",
+  "icon": "🕯️",
+  "color": "#b5172b",
+  "players": "1",
+  "width": 360,
+  "i18n": {
+    "en": {
+      "name": "Christmas Candles",
+      "description": "Light every candle! A tap flips a candle and its neighbours."
+    }
+  },
+  "section": "aly",
+  "order": 342
+}

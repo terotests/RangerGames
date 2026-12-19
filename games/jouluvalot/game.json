@@ -1,0 +1,16 @@
+{
+  "name": "Jouluvalot",
+  "description": "Vedä johto samanvärisestä lampusta toiseen. Johdot eivät saa mennä ristiin, ja jokaisen ruudun pitää täyttyä.",
+  "icon": "💡",
+  "color": "#c9302c",
+  "players": "1",
+  "width": 360,
+  "section": "aly",
+  "order": 341,
+  "i18n": {
+    "en": {
+      "name": "Christmas lights",
+      "description": "Draw a wire between two lamps of the same colour. Wires may not cross, and every square must be filled."
+    }
+  }
+}
