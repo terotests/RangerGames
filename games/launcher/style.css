@@ -33,6 +33,7 @@
 .panel { width: 336px; margin-left: 12px; margin-top: 10px; padding: 12px; border-radius: 20px; background-color: rgba(255, 255, 255, 0.08); align-items: center; }
 .ptitle { font-size: 20px; font-weight: 700; color: #ffd166; margin-bottom: 6px; }
 .phint { width: 336px; margin-left: 12px; margin-top: 10px; font-size: 13px; color: #c9c8ff; text-align: center; }
+.pnote { margin-top: 6px; font-size: 13px; color: #c9c8ff; text-align: center; }
 .nicon { font-size: 52px; margin-top: 4px; margin-bottom: 4px; }
 .nlabel { font-size: 20px; font-weight: 700; color: #ffffff; margin-bottom: 4px; }
 .nhint { width: 300px; font-size: 14px; color: #d8d6ff; text-align: center; margin-top: 4px; }
