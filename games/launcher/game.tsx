@@ -13,7 +13,7 @@
 
 type Game = { image?: string; id: string; name: string; description: string; icon: string; color: string; players: string; i18n?: any; speech?: boolean; section?: string; store?: any; replaces?: string; replacedBy?: string; updated?: string };
 // an entry of the download list (Sliqtly Games /games/catalog.json)
-type Offer = { id: string; name: string; description: string; icon: string; color: string; version: number; bytes: number; pack: string; kind: string; extends?: string; i18n?: any };
+type Offer = { id: string; name: string; description: string; icon: string; color: string; version: number; bytes: number; pack: string; kind: string; extends?: string; i18n?: any; updated?: string };
 type Section = { id: string; icon: string; color: string; fi: string; en: string; es: string };
 
 const SECTIONS: Section[] = [
@@ -511,11 +511,23 @@ function installOffer(o: Offer) {
   rg.store.install(o);
 }
 
+// the game the app came with that an offer is a version of: the same id or
+// the same (Finnish) name; the catalog does not say which game a download
+// replaces until it is downloaded
+function builtinFor(o: Offer) {
+  const n = (x: string) => (x || "").trim().toLowerCase();
+  for (const g of games) if (!g.store && (g.id === o.id || n(g.name) === n(o.name))) return g;
+  return null;
+}
+
 // a game on the list that is not downloaded, or is newer than the downloaded
-// one (an add-on only once its game is there)
+// one; one the app came with only when the list's is newer (an add-on only
+// once its game is there)
 function wanted(o: Offer) {
   const have = installed(o.id);
   if (have && (have.store.version || 0) >= o.version) return false;
+  const b = have ? null : builtinFor(o);
+  if (b && stamp(o.updated) <= stamp(b.updated)) return false;
   return o.kind !== "addon" || games.some((g) => g.id === o.extends) || queue.indexOf(o.extends || "") >= 0;
 }
 
