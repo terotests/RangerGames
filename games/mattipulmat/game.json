@@ -1,0 +1,16 @@
+{
+  "name": "Mattipulmat",
+  "description": "Helppoja shakkipulmia: tee matti yhdellä siirrolla",
+  "icon": "♛",
+  "color": "#2b4c7e",
+  "players": "1",
+  "width": 360,
+  "section": "aly",
+  "order": 343,
+  "i18n": {
+    "en": {
+      "name": "Mate puzzles",
+      "description": "Easy chess puzzles: checkmate in one move"
+    }
+  }
+}

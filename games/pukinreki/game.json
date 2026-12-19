@@ -1,0 +1,16 @@
+{
+  "name": "Pukin reki jumissa",
+  "description": "Jouluinen liukupulma: siirrä poroja ja lahjoja, jotta pukin reki pääsee ulos.",
+  "icon": "🛷",
+  "color": "#d62839",
+  "players": "1",
+  "width": 360,
+  "section": "aly",
+  "order": 345,
+  "i18n": {
+    "en": {
+      "name": "Santa's sleigh is stuck",
+      "description": "A Christmas sliding puzzle: move the reindeer and presents so that Santa's sleigh gets out."
+    }
+  }
+}

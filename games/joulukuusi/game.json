@@ -1,0 +1,17 @@
+{
+  "name": "Sytytä joulukuusi",
+  "description": "Käännä johtopaloja, kunnes kaikki valot saavat virtaa ja joulukuusi syttyy.",
+  "icon": "🎄",
+  "color": "#1f7a3a",
+  "players": "1",
+  "width": 360,
+  "speech": false,
+  "section": "aly",
+  "order": 346,
+  "i18n": {
+    "en": {
+      "name": "Light the Christmas tree",
+      "description": "Turn the wire pieces until every light gets power and the Christmas tree lights up."
+    }
+  }
+}

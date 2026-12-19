@@ -1,0 +1,17 @@
+{
+  "name": "Numeropalat",
+  "description": "Liukupalapeli: siirrä palat järjestykseen 1, 2, 3 …",
+  "icon": "🔢",
+  "color": "#c1121f",
+  "players": "1",
+  "width": 360,
+  "speech": false,
+  "section": "aly",
+  "order": 340,
+  "i18n": {
+    "en": {
+      "name": "Number tiles",
+      "description": "Slide the tiles into order 1, 2, 3 …"
+    }
+  }
+}
