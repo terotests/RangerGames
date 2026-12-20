@@ -204,7 +204,12 @@ function tick(dt: number) {
   if (mode === "over") overClock += dt;
 }
 
+// opening the game invites a paired phone or tablet nearby (rg.net.invite):
+// a yes brings it here and "join" starts the two-phone game
+function init() { rg.net.invite(); }
+
 function start(phone: boolean) {
+  rg.net.cancelInvite();
   vsPhone = phone; net = false; netNote = ""; score = { X: 0, O: 0 }; starts = "X";
   rg.sound("click");
   newRound();

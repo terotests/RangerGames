@@ -36,6 +36,14 @@ let overClock = 0;
 let winner = 0;
 let toldRules = false;
 let demoClock = 0;
+// two phones or tablets (rg.net): opening the game invites a paired one
+// nearby. The one that invited plays white. Both run the same game: a drop
+// is sent with the board before it, and the other plays it when its balls
+// have stopped; only the player whose turn it is can take the ball.
+let net = false;
+let me = 1;                        // this device's colour in a net game
+let netNote = "";                  // the menu's line about the invite / the friend
+let netQueue: any[] = [];
 
 // The demo before the game: three quick scenes show a line across, up and
 // diagonally. Each scene: [fillers (yellow, already there)], [line cells],
@@ -53,13 +61,16 @@ function ballY(y: number) { return BT + PAD + (ROWS - 1 - y) * CELL + (CELL - BA
 function img(p: number, happy: boolean) { return rg.asset("img/" + (p === 1 ? "w" : "y") + (happy ? "h" : "") + ".png"); }
 
 function who(p: number) {
+  if (net) return p === me ? rg.t("Sinä", "You", "Tú") : rg.t("Kaveri", "Friend", "Amigo");
   if (vsPhone) return p === 1 ? rg.t("Sinä", "You", "Tú") : rg.t("Puhelin", "Phone", "Teléfono");
   return p === 1 ? rg.t("Valkoinen", "White", "Blanco") : rg.t("Keltainen", "Yellow", "Amarillo");
 }
 
 function phoneTurn() { return vsPhone && turn === 2; }
+function friendTurn() { return net && turn !== me; }
 
 function start(phone: boolean) {
+  rg.net.cancelInvite();
   vsPhone = phone; score = [0, 0, 0]; starts = 1;
   rg.sound("click");
   phase = "demo"; demoClock = 0;
@@ -82,7 +93,7 @@ function newRound() {
   score = [0, 0, 0];
   aimCol = 3; phoneClock = 0;
   phase = "aim";
-  const first = vsPhone ? (turn === 1 ? "sinun_vuorosi" : "minun_vuoroni") : (turn === 1 ? "pp_valkoinen_aloittaa" : "pp_keltainen_aloittaa");
+  const first = net ? (turn === me ? "sinun_vuorosi" : "kaverin_vuoro") : vsPhone ? (turn === 1 ? "sinun_vuorosi" : "minun_vuoroni") : (turn === 1 ? "pp_valkoinen_aloittaa" : "pp_keltainen_aloittaa");
   rg.say(first, { queue: true });
 }
 
@@ -126,7 +137,7 @@ function heldPos() {
 
 
 function onPointerDown(x: number, y: number) {
-  if (phase !== "aim" || phoneTurn() || !inGrabArea(x, y)) return;
+  if (phase !== "aim" || phoneTurn() || friendTurn() || !inGrabArea(x, y)) return;
   held = true; rolling = false;
   holdX = x; holdY = y; aimCol = colAt(x);
   rg.sound("click", { pitch: 1.4, volume: 0.6 });
@@ -217,7 +228,8 @@ function pop() {
 function gameOver(p: number) {
   winner = p; phase = "over"; overClock = 0;
   if (p === 0) { rg.sound("wrong"); rg.say("tasapeli"); return; }
-  if (vsPhone && p === 2) { rg.sound("lose"); rg.say("puhelin_voitti"); }
+  if (net && p !== me) { rg.sound("lose"); rg.say("kaveri_voitti"); }
+  else if (vsPhone && p === 2) { rg.sound("lose"); rg.say("puhelin_voitti"); }
   else { rg.celebrate(width / 2, BT + BH / 2, { big: true }); rg.say(vsPhone ? "voitit" : p === 1 ? "pp_valkoinen_voitti" : "pp_keltainen_voitti"); }
 }
 
@@ -243,16 +255,83 @@ function tick(dt: number, input: any) {
     else release();
   } else if (phase === "aim" && rolling) {
     rollClock += dt;
-    if (rollClock >= ROLL) { rolling = false; drop(rollCol); }
+    if (rollClock >= ROLL) { rolling = false; myDrop(rollCol); }
   } else if (phase === "aim" && phoneTurn()) {
     phoneClock += dt;
     if (phoneClock > 0.25 && phoneClock - dt <= 0.25) aimCol = phoneMove(g, 2, rg.random, 0.75);
     if (phoneClock > 0.75) drop(aimCol);
   } else if (phase === "over") overClock += dt;
+  if (net) netStep();
 }
 
+// ---- two devices (rg.net) ------------------------------------------------------
+function myDrop(c: number) {
+  if (net) rg.net.send({ t: "drop", c, s: { g, score, turn } });
+  drop(c);
+}
+
+// the friend's drop, when this device's balls have stopped on the same turn;
+// the board it was made on wins if the two differ
+function netStep() {
+  if (!netQueue.length || phase !== "aim" || turn === me) return;
+  const d = netQueue.shift();
+  if (JSON.stringify(d.s.g) !== JSON.stringify(g) || JSON.stringify(d.s.score) !== JSON.stringify(score)) {
+    g = d.s.g.slice(); score = d.s.score.slice();
+    balls = [];
+    for (let i = 0; i < g.length; i++) if (g[i]) balls.push({ id: ++ids, c: Math.floor(i / ROWS), r: i % ROWS, y: i % ROWS, vy: 0, p: g[i], hit: true });
+  }
+  turn = d.s.turn;
+  drop(d.c);
+}
+
+function startNet() {
+  net = true; me = 1; vsPhone = false; netNote = ""; netQueue = []; starts = 1;
+  newRound();
+  rg.net.send({ t: "new", turn });
+}
+
+function leaveNet() {
+  if (!net) return;
+  net = false; netQueue = [];
+  rg.net.close();
+}
+
+function again() {
+  rg.sound("click");
+  if (!net) newRound();
+  else if (rg.net.role === "host") { newRound(); rg.net.send({ t: "new", turn }); }
+  else rg.net.send({ t: "again" });
+}
+
+function onNet(ev: any) {
+  if (ev.type === "invite") {
+    if (ev.state === "sent") netNote = rg.t("Kutsu lähti kaverille…", "Invite sent to your friend…", "Invitación enviada…");
+    else if (ev.state === "declined") netNote = rg.t("Kaveri ei voi nyt pelata.", "Your friend can't play now.", "Tu amigo no puede jugar ahora.");
+    else if (ev.state === "accepted") netNote = rg.t("Kaveri tulee!", "Your friend is coming!", "¡Tu amigo viene!");
+    else if (ev.state === "none") netNote = netNote ? rg.t("Kaveria ei löytynyt. Onko toinen laite auki ja pariliitetty?", "No friend found. Is the other device on and paired?", "No se encontró a nadie. ¿Está el otro aparato encendido y emparejado?") : "";
+  } else if (ev.type === "join") {
+    if (rg.net.role === "host" && !net) startNet();
+  } else if (ev.type === "leave") {
+    if (net) {
+      net = false; netQueue = []; phase = "menu"; resetHold();
+      netNote = rg.t("Kaveri lopetti pelin.", "Your friend left the game.", "Tu amigo salió.");
+      rg.sound("lose");
+    }
+  } else if (ev.type === "message") {
+    const d = ev.data || {};
+    if (d.t === "new" && rg.net.role !== "host") {
+      net = true; me = 2; vsPhone = false; netNote = ""; netQueue = [];
+      newRound();
+      turn = d.turn; starts = 3 - d.turn;
+    } else if (d.t === "drop" && net && d.s && d.s.turn !== me) netQueue.push(d);
+    else if (d.t === "again" && rg.net.role === "host" && net && phase === "over") again();
+  }
+}
+
+function init() { rg.net.invite(); }
+
 function onBack() {
-  if (phase === "menu") rg.exit(); else { phase = "menu"; resetHold(); rg.sound("click"); }
+  if (phase === "menu") rg.exit(); else { leaveNet(); phase = "menu"; resetHold(); rg.sound("click"); }
 }
 
 function ScorePill(p: number) {
@@ -283,6 +362,8 @@ function statusText() {
   }
   if (phase === "blink") return rg.t("Neljä suorassa!", "Four in a row!", "¡Cuatro en línea!");
   if (phoneTurn()) return rg.t("Puhelin miettii…", "The phone is thinking…", "El teléfono está pensando…");
+  if (friendTurn()) return rg.t("Kaverin vuoro", "Your friend's turn", "Turno de tu amigo");
+  if (net) return rg.t("Sinun vuorosi", "Your turn", "Te toca");
   return rg.t("Vuoro: ", "Turn: ", "Turno: ") + who(turn);
 }
 
@@ -379,13 +460,13 @@ function Game() {
       <div className="panel" style={{ left: (width - 280) / 2, top: BT + 70 }}>
         <img className="panelball" src={img(winner || 1, true)} />
         <div className="ptitle">{statusText()}</div>
-        <div className="btn again" id="again" onClick={() => { rg.sound("click"); newRound(); }}>{rg.t("Uudestaan!", "Again!", "¡Otra vez!")}</div>
-        <div className="btn back pback" id="menu" onClick={() => { phase = "menu"; resetHold(); rg.sound("click"); }}>{rg.t("← Takaisin", "← Back", "← Atrás")}</div>
+        <div className="btn again" id="again" onClick={() => again()}>{rg.t("Uudestaan!", "Again!", "¡Otra vez!")}</div>
+        <div className="btn back pback" id="menu" onClick={() => { leaveNet(); phase = "menu"; resetHold(); rg.sound("click"); }}>{rg.t("← Takaisin", "← Back", "← Atrás")}</div>
       </div>
     );
   }
   if (phase !== "over" && phase !== "demo") {
-    kids.push(<div className="btn back small" id="menu" style={{ left: (width - 170) / 2, top: BT + BH + 14 }} onClick={() => { phase = "menu"; resetHold(); rg.sound("click"); }}>{rg.t("← Takaisin", "← Back", "← Atrás")}</div>);
+    kids.push(<div className="btn back small" id="menu" style={{ left: (width - 170) / 2, top: BT + BH + 14 }} onClick={() => { leaveNet(); phase = "menu"; resetHold(); rg.sound("click"); }}>{rg.t("← Takaisin", "← Back", "← Atrás")}</div>);
   }
   return <div className="screen">{kids}</div>;
 }
@@ -403,6 +484,8 @@ function Menu() {
       <div className="hint">{rg.t("Neljä samaa suoraan = piste. Ensin 5 pistettä voittaa!", "Four in a row = a point. First to 5 wins!", "Cuatro en línea = un punto. ¡Gana quien llegue a 5!")}</div>
       <div className="btn mbtn" id="vsphone" onClick={() => start(true)}>📱 {rg.t("Puhelinta vastaan", "Against the phone", "Contra el teléfono")}</div>
       <div className="btn mbtn alt" id="vsfriend" onClick={() => start(false)}>👫 {rg.t("Kaverin kanssa", "With a friend", "Con un amigo")}</div>
+      {rg.net.available && !rg.net.connected() ? <div className="btn mbtn alt" id="invite" onClick={() => { rg.sound("click"); netNote = rg.t("Etsitään kaveria…", "Looking for your friend…", "Buscando a tu amigo…"); rg.net.invite(); }}>📱📱 {rg.t("Kutsu kaveri", "Invite a friend", "Invitar a un amigo")}</div> : null}
+      {netNote ? <div className="netnote">{netNote}</div> : null}
       <div className="btn mbtn back" id="exit" onClick={() => rg.exit()}>{rg.t("← Valikkoon", "← Menu", "← Menú")}</div>
     </div>
   );
