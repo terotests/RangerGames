@@ -208,6 +208,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ru
         sound.setPaused(false);
         sensors.resume();
         mic.resume();
+        // others can invite this one to a two-player game while it is on the screen
+        if (bluetooth != null) bluetooth.resume();
     }
 
     @Override
@@ -240,6 +242,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ru
         sound.stop();
         sensors.pause();
         mic.pause();
+        if (bluetooth != null) bluetooth.pause();
     }
 
     @Override

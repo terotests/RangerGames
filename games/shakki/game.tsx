@@ -1,6 +1,9 @@
 // Shakki: chess with all the rules (castling, en passant, promotion, check,
-// mate, stalemate and draws). Two players on one phone, or against the
-// phone on three levels. Tapping a piece shows where it can go and says
+// mate, stalemate and draws). Two players on one phone, on two phones or
+// tablets (rg.net: opening the game invites a paired one nearby; the one
+// that invited plays White and keeps the game, the other sends its moves
+// and can touch the board only on its own turn), or against the phone on
+// three levels. Tapping a piece shows where it can go and says
 // its name; the phone thinks a little on every frame (lib/chess.ts), so an
 // old phone keeps drawing while it thinks. A game in progress is saved and
 // can be continued.
@@ -36,12 +39,18 @@ let over = false;
 let overClock = 0;
 let saidPiece = 0;              // the piece kinds named this game (bits): each is named once
 let t = 0;
+// two devices (rg.net): net is on while the friend's device plays this game
+let net = false;
+let netNote = "";                    // the menu's line about the invite / the friend
+let mySide = 1;                      // this device's pieces in a net game
 
 rg.seed(Math.floor(Date.now() % 100000) + 1);
 
 function img(p: number) { return rg.asset("img/" + (p > 0 ? "w" : "b") + LETTER[Math.abs(p)] + ".png"); }
-function flipped() { return vsPhone && humanSide < 0; }
+function flipped() { return (vsPhone || net) && humanSide < 0; }
 function phoneTurn() { return vsPhone && g.side !== humanSide; }
+// a net game: the friend's turn (this device waits and cannot touch the board)
+function friendTurn() { return net && g.side !== mySide; }
 function lastMove() { return g.hist.length ? g.hist[g.hist.length - 1].m : 0; }
 
 // --- saving -------------------------------------------------------------------
@@ -49,6 +58,7 @@ function lastMove() { return g.hist.length ? g.hist[g.hist.length - 1].m : 0; }
 function moveList(): number[] { return g.hist.map((u) => u.m); }
 
 function saveGame() {
+  if (net) return;
   rg.save("game", over ? null : { vsPhone, level, humanSide, moves: moveList() });
 }
 
@@ -67,6 +77,7 @@ function refresh() {
 }
 
 function startGame(phone: boolean, moves?: number[]) {
+  if (!net) rg.net.cancelInvite();
   vsPhone = phone;
   g = newGame();
   if (moves) for (const m of moves) play(g, m);
@@ -95,7 +106,8 @@ function doMove(m: number) {
     overClock = 0;
     if (st === "mate") {
       const winner = mover;
-      if (vsPhone && winner !== humanSide) { rg.sound("lose"); rg.say("sk_matti_puhelin"); }
+      if (net && winner !== mySide) rg.sound("lose");
+      else if (vsPhone && winner !== humanSide) { rg.sound("lose"); rg.say("sk_matti_puhelin"); }
       else {
         rg.celebrate(width / 2, height * 0.45, { big: true });
         rg.say(vsPhone ? "sk_matti_voitit" : winner > 0 ? "sk_matti_valkoinen" : "sk_matti_musta");
@@ -113,11 +125,11 @@ function doMove(m: number) {
 }
 
 function tap(sq: number) {
-  if (screen !== "play" || over || anim || phoneTurn() || promoMoves.length) return;
+  if (screen !== "play" || over || anim || phoneTurn() || friendTurn() || promoMoves.length) return;
   if (sel >= 0 && targets.indexOf(sq) >= 0) {
     const ms = legal.filter((m) => from(m) === sel && to(m) === sq);
     if (ms.length > 1) { promoMoves = ms; rg.say("sk_korotus"); rg.sound("star"); return; }
-    doMove(ms[0]);
+    myMove(ms[0]);
     return;
   }
   const p = g.b[sq];
@@ -138,11 +150,85 @@ function tap(sq: number) {
 function choosePromo(kind: number) {
   const m = promoMoves.filter((x) => promo(x) === kind)[0];
   promoMoves = [];
-  if (m) { rg.sound("star"); doMove(m); }
+  if (m) { rg.sound("star"); myMove(m); }
 }
 
+// a move made on this device: in a net game the host plays it and sends the
+// game to the guest; the guest sends it to the host, which checks it (its
+// turn, a legal move) and answers with the game
+function myMove(m: number) {
+  if (!net) { doMove(m); return; }
+  if (rg.net.role === "host") { doMove(m); sendGame(); }
+  else { sel = -1; targets = []; hint = 0; rg.net.send({ t: "mv", m, n: g.hist.length }); }
+}
+
+// ---- two devices (rg.net) -----------------------------------------------------
+function sendGame() { rg.net.send({ t: "st", moves: moveList(), side: -mySide }); }
+
+function startNet() {
+  net = true; mySide = 1; humanSide = 1; netNote = "";
+  startGame(false);
+  sendGame();
+}
+
+// the guest: the host's game, the last move played with its animation
+function gotGame(moves: number[], side: number) {
+  const fresh = !net || screen !== "play";
+  net = true; mySide = side; humanSide = side; netNote = "";
+  const have = moveList();
+  const next = moves.length === have.length + 1 && have.every((m, i) => moves[i] === m);
+  if (next && !fresh) { doMove(moves[moves.length - 1]); return; }
+  g = newGame();
+  for (const m of moves) play(g, m);
+  refresh();
+  screen = "play";
+  anim = null; thinker = null; overClock = 0;
+  vsPhone = false;
+  if (fresh) rg.sound("click");
+}
+
+function onNet(ev: any) {
+  if (ev.type === "invite") {
+    if (ev.state === "sent") netNote = rg.t("Kutsu lähti kaverille…", "Invite sent to your friend…", "Invitación enviada…");
+    else if (ev.state === "declined") netNote = rg.t("Kaveri ei voi nyt pelata.", "Your friend can't play now.", "Tu amigo no puede jugar ahora.");
+    else if (ev.state === "accepted") netNote = rg.t("Kaveri tulee!", "Your friend is coming!", "¡Tu amigo viene!");
+    // nobody answered: said only when the invite was asked with the button
+    else if (ev.state === "none") netNote = netNote ? rg.t("Kaveria ei löytynyt. Onko toinen laite auki ja pariliitetty?", "No friend found. Is the other device on and paired?", "No se encontró a nadie. ¿Está el otro aparato encendido y emparejado?") : "";
+  } else if (ev.type === "join") {
+    if (rg.net.role === "host" && !net) startNet();
+    else if (rg.net.role === "host") sendGame();
+  } else if (ev.type === "leave") {
+    if (net) {
+      net = false; screen = "menu"; humanSide = 1;
+      netNote = rg.t("Kaveri lopetti pelin.", "Your friend left the game.", "Tu amigo salió.");
+      rg.sound("lose");
+    }
+  } else if (ev.type === "message") {
+    const d = ev.data || {};
+    if (d.t === "st" && rg.net.role !== "host") gotGame(d.moves || [], d.side || -1);
+    else if (d.t === "mv" && rg.net.role === "host" && net) {
+      // only the guest's own turn, only a legal move, only for this position
+      if (g.side === -mySide && d.n === g.hist.length && legal.indexOf(d.m) >= 0 && !over) doMove(d.m);
+      sendGame();
+    } else if (d.t === "new" && rg.net.role === "host" && net && over) startNet();
+  }
+}
+
+// the game ended for both, or this device leaves a net game
+function leaveNet() {
+  if (!net) return;
+  net = false; humanSide = 1;
+  rg.net.close();
+}
+
+function newNetGame() {
+  if (rg.net.role === "host") startNet(); else { rg.net.send({ t: "new" }); rg.sound("click"); }
+}
+
+function init() { rg.net.invite(); }
+
 function undo() {
-  if (!g.hist.length) return;
+  if (!g.hist.length || net) return;
   anim = null; thinker = null; thinkWait = 0;
   takeBack(g);
   // against the phone back to the player's own turn
@@ -153,7 +239,7 @@ function undo() {
 }
 
 function showHint() {
-  if (over || phoneTurn() || anim) return;
+  if (over || phoneTurn() || friendTurn() || anim) return;
   hint = think(g, 2, rg.random, 3000);
   sel = from(hint);
   targets = legal.filter((m) => from(m) === sel).map((m) => to(m));
@@ -177,7 +263,7 @@ function tick(dt: number) {
 }
 
 function onBack() {
-  if (screen === "play") { screen = "menu"; rg.sound("click"); }
+  if (screen === "play") { leaveNet(); screen = "menu"; rg.sound("click"); }
   else if (screen === "level") { screen = "menu"; rg.sound("click"); }
   else rg.exit();
 }
@@ -235,6 +321,7 @@ function Taken(side: number) {
 }
 
 function who(side: number) {
+  if (net) return side === mySide ? rg.t("Sinä", "You", "Tú") : rg.t("Kaveri", "Friend", "Amigo");
   if (vsPhone) {
     if (side === humanSide) return rg.t("Sinä", "You", "Tú");
     return rg.t("Puhelin", "Phone", "Teléfono") + " " + ["", "🙂", "😐", "😎"][level];
@@ -256,6 +343,7 @@ function Player(side: number, top: boolean) {
 function statusText() {
   if (st === "mate") {
     const winner = -g.side;
+    if (net) return winner === mySide ? rg.t("Shakkimatti! Voitit! 🎉", "Checkmate! You won! 🎉", "¡Jaque mate! ¡Ganaste! 🎉") : rg.t("Shakkimatti. Kaveri voitti.", "Checkmate. Your friend won.", "Jaque mate. Ganó tu amigo.");
     if (vsPhone) return winner === humanSide ? rg.t("Shakkimatti! Voitit! 🎉", "Checkmate! You won! 🎉", "¡Jaque mate! ¡Ganaste! 🎉") : rg.t("Shakkimatti. Puhelin voitti.", "Checkmate. The phone won.", "Jaque mate. Ganó el teléfono.");
     return rg.t("Shakkimatti! ", "Checkmate! ", "¡Jaque mate! ") + who(winner) + rg.t(" voitti! 🎉", " wins! 🎉", " gana! 🎉");
   }
@@ -265,6 +353,7 @@ function statusText() {
   if (st === "material") return rg.t("Kumpikaan ei voi voittaa: tasapeli", "Nobody can win: draw", "Nadie puede ganar: tablas");
   if (phoneTurn()) return rg.t("Puhelin miettii", "The phone is thinking", "El teléfono piensa") + ".".repeat(1 + (Math.floor(t * 3) % 3));
   const check = st === "check" ? rg.t("Shakki! ", "Check! ", "¡Jaque! ") : "";
+  if (net) return check + (friendTurn() ? rg.t("Kaverin vuoro", "Your friend's turn", "Turno de tu amigo") : rg.t("Sinun vuorosi", "Your turn", "Te toca"));
   if (vsPhone) return check + rg.t("Sinun vuorosi", "Your turn", "Te toca");
   return check + (g.side > 0 ? rg.t("Valkoisen vuoro", "White's turn", "Turno de las blancas") : rg.t("Mustan vuoro", "Black's turn", "Turno de las negras"));
 }
@@ -286,13 +375,13 @@ function Promotion() {
 }
 
 function GameOver() {
-  const win = st === "mate" && (!vsPhone || -g.side === humanSide);
+  const win = st === "mate" && (net ? -g.side === mySide : !vsPhone || -g.side === humanSide);
   return (
     <div className="veil">
       <div className="panel">
         <div className="bigicon">{st === "mate" ? (win ? "🏆" : "🤖") : "🤝"}</div>
         <div className="ptitle">{statusText()}</div>
-        <div className="btn again" id="again" onClick={() => startGame(vsPhone)}>{rg.t("Uusi peli", "New game", "Nueva partida")}</div>
+        <div className="btn again" id="again" onClick={() => net ? newNetGame() : startGame(vsPhone)}>{rg.t("Uusi peli", "New game", "Nueva partida")}</div>
         <div className="btn alt small" id="look" onClick={() => { overClock = -1e9; rg.sound("click"); }}>{rg.t("Katso lautaa", "Look at the board", "Ver el tablero")}</div>
       </div>
     </div>
@@ -310,11 +399,11 @@ function Play() {
       {Player(-top, false)}
       <div className={statusCls}>{statusText()}</div>
       <div className="tools">
-        <div className="tool" id="menu" onClick={() => { screen = "menu"; rg.sound("click"); }}>{rg.t("← Valikko", "← Menu", "← Menú")}</div>
-        <div className={g.hist.length ? "tool" : "tool off"} id="undo" onClick={() => undo()}>{rg.t("↶ Peru", "↶ Undo", "↶ Deshacer")}</div>
-        <div className={over || phoneTurn() ? "tool off" : "tool"} id="hint" onClick={() => showHint()}>{rg.t("💡 Vihje", "💡 Hint", "💡 Pista")}</div>
+        <div className="tool" id="menu" onClick={() => { leaveNet(); screen = "menu"; rg.sound("click"); }}>{rg.t("← Valikko", "← Menu", "← Menú")}</div>
+        {net ? null : <div className={g.hist.length ? "tool" : "tool off"} id="undo" onClick={() => undo()}>{rg.t("↶ Peru", "↶ Undo", "↶ Deshacer")}</div>}
+        <div className={over || phoneTurn() || friendTurn() ? "tool off" : "tool"} id="hint" onClick={() => showHint()}>{rg.t("💡 Vihje", "💡 Hint", "💡 Pista")}</div>
       </div>
-      {over && overClock < 0 ? <div className="tool newgame" id="new" onClick={() => startGame(vsPhone)}>{rg.t("Uusi peli", "New game", "Nueva partida")}</div> : null}
+      {over && overClock < 0 ? <div className="tool newgame" id="new" onClick={() => net ? newNetGame() : startGame(vsPhone)}>{rg.t("Uusi peli", "New game", "Nueva partida")}</div> : null}
       {promoMoves.length ? Promotion() : null}
       {showOver ? GameOver() : null}
     </div>
@@ -335,6 +424,8 @@ function Menu() {
       {saved ? <div className="btn cont" id="continue" onClick={() => { level = saved.level; humanSide = saved.humanSide; startGame(saved.vsPhone, saved.moves); }}>▶ {rg.t("Jatka peliä", "Continue", "Continuar")}</div> : null}
       <div className="btn" id="vsfriend" onClick={() => { humanSide = 1; startGame(false); }}>👫 {rg.t("Kaksi pelaajaa", "Two players", "Dos jugadores")}</div>
       <div className="btn alt" id="vsphone" onClick={() => { screen = "level"; rg.sound("click"); }}>📱 {rg.t("Puhelinta vastaan", "Against the phone", "Contra el teléfono")}</div>
+      {rg.net.available && !rg.net.connected() ? <div className="btn alt" id="invite" onClick={() => { rg.sound("click"); netNote = rg.t("Etsitään kaveria…", "Looking for your friend…", "Buscando a tu amigo…"); rg.net.invite(); }}>📱📱 {rg.t("Kutsu kaveri", "Invite a friend", "Invitar a un amigo")}</div> : null}
+      {netNote ? <div className="netnote">{netNote}</div> : null}
       <div className="btn back" id="exit" onClick={() => rg.exit()}>{rg.t("← Pelivalikkoon", "← Games", "← Juegos")}</div>
     </div>
   );

@@ -125,3 +125,7 @@
 .key.wide2 { width: 84px; background-color: #ffd166; }
 .krow { flex-direction: row; }
 .btn.half { width: 140px; margin-left: 4px; margin-right: 4px; }
+
+/* two devices: the menu's invite line and the friend's turn */
+.netnote { margin-top: 10px; font-size: 16px; color: #ffffff; text-align: center; padding-left: 16px; padding-right: 16px; }
+.waitnote { font-size: 18px; font-weight: 700; color: #ffffff; padding: 8px; }

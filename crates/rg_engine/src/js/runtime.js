@@ -397,6 +397,17 @@ var rg = {
 // rg.net.links are the linked phones (each with the game it is in) and
 // rg.net.here() those in this game. rg.net.available is false when the host
 // has no way to connect (no Bluetooth); rg.net.kind is "bluetooth" or "web".
+// Invites: rg.net.invite() in a two-player game asks a paired phone or
+// tablet that has RangerGames on the screen to come and play; it shows
+// "Kaveri haluaa pelata: <game>" with yes and no (drawn by the engine, in
+// whatever game it is in), and a yes opens the game there. Nothing happens
+// when no such device answers. The game hears
+//   { type: "invite", state: "sent" | "accepted" | "declined" | "none" }
+// and then "join" as above; this phone leads (rg.net.role "host"), the other
+// is the guest. rg.net.session is the game the two agreed on; the link ends
+// when either leaves it. rg.net.cancelInvite() takes an invite back (when
+// the player starts something else). An invite link does not make the other
+// follow this one's games.
 // A page on another screen follows the game (rg.remote): an instructor's
 // laptop or tablet on the same Wi-Fi watches a diver in a headset and sends
 // instructions. rg.remote.serve({ page }) has the host serve the game's page
@@ -471,8 +482,108 @@ rg.net = {
   },
   close: function () { __cmds.push(["net", "close", null]); },
   connected: function () { return rg.net.links.length > 0; },
-  here: function () { return rg.net.links.filter(function (l) { return l.game === __game; }); }
+  here: function () { return rg.net.links.filter(function (l) { return l.game === __game; }); },
+  session: "",       // the game an accepted invite is for
+  // asks a paired device to play this game (sent once the host has said what is up)
+  invite: function () {
+    if (__launcher) return;
+    __inv.want = true;
+    if (__inv.info) __inviteGo();
+  },
+  cancelInvite: function () {
+    __inv.want = false;
+    if (!__inv.out) return;
+    __inv.out = null;
+    var l = rg.net.links[0];
+    if (l && l.via && !rg.net.session) { __netSend(l.id, { $: "inv-x" }); __inv.closeAt = Date.now() + 1200; }
+  }
 };
+
+// invites: out = this phone's own invite { t0, sent }; inn = one to answer
+// { from, game, name, t0 }; closeAt: a link to close after its last message
+var __inv = { want: false, info: false, out: null, inn: null, closeAt: 0 };
+var __INV = "__inv", __INV_YES = "__inv_yes", __INV_NO = "__inv_no";
+var INV_WAIT = 45000;
+
+function __netSend(id, m) { __cmds.push(["net", "send", { to: String(id), text: JSON.stringify(m) }]); }
+
+function __inviteGo() {
+  __inv.want = false;
+  if (!rg.net.available || rg.net.session === __game || rg.net.here().length || __inv.out) return;
+  var ls = rg.net.links;
+  if (ls.length) {
+    // a link that is up: an invite link (send now); a settings link brings the other along by itself
+    if (!ls[0].via) return;
+    __netSend(ls[0].id, { $: "inv", g: __game, n: rg.net.name });
+    __inv.out = { t0: Date.now(), sent: true };
+  } else {
+    __cmds.push(["net", "reach", { game: __game }]);
+    __inv.out = { t0: Date.now(), sent: false };
+  }
+}
+
+function __invEvent(state, peer) {
+  if (typeof onNet === "function") onNet({ type: "invite", state: state, peer: peer || null });
+}
+
+// the answer on this phone's popup
+function __invAnswer(yes) {
+  var v = __inv.inn;
+  if (!v) return;
+  __inv.inn = null;
+  rg.sound("click");
+  if (!yes) { __netSend(v.from, { $: "inv-no" }); __inv.closeAt = Date.now() + 1500; return; }
+  __netSend(v.from, { $: "inv-ok", g: v.game });
+  __cmds.push(["net", "session", { game: v.game }]);
+  rg.net.session = v.game;
+  if (v.game !== __game) rg.launch(v.game);
+}
+
+// once a frame: invites that wait too long end
+function __invFrame() {
+  var now = Date.now();
+  if (__inv.inn && now - __inv.inn.t0 > INV_WAIT - 5000) __invAnswer(false);
+  if (__inv.out && now - __inv.out.t0 > INV_WAIT) { __inv.out = null; __cmds.push(["net", "close", null]); __invEvent("declined"); }
+  if (__inv.closeAt && now > __inv.closeAt) {
+    __inv.closeAt = 0;
+    // only a link that is still an unanswered invite's
+    if (!rg.net.session && !__inv.out && !__inv.inn && rg.net.links.length && rg.net.links[0].via) __cmds.push(["net", "close", null]);
+  }
+}
+
+function __gameName(id) {
+  for (var i = 0; i < __games.length; i++) {
+    var g = __games[i];
+    if (g.id !== id) continue;
+    var tr = g.i18n && g.i18n[rg.lang];
+    return { name: (tr && tr.name) || g.name || id, icon: g.icon || "🎲", color: g.color || "#3a86ff" };
+  }
+  return { name: id, icon: "🎲", color: "#3a86ff" };
+}
+
+// the popup: "Kaveri haluaa pelata: Shakki", yes / no
+function __invPopup() {
+  var v = __inv.inn, gn = __gameName(v.game);
+  var w = Math.min(320, width - 32);
+  var btn = function (id, label, bg) {
+    return { t: "div", id: id, s: { width: (w / 2 - 24) + "px", height: "56px", borderRadius: "16px", backgroundColor: bg,
+      alignItems: "center", justifyContent: "center", marginLeft: "6px", marginRight: "6px" },
+      c: [{ t: "div", s: { fontSize: "22px", fontWeight: "700", color: "#ffffff" }, c: [label] }] };
+  };
+  return { t: "div", id: __INV, s: { position: "absolute", left: "0px", top: "0px", width: "100%", height: "100%",
+    backgroundColor: "rgba(10,12,30,0.55)", alignItems: "center", justifyContent: "center" },
+    c: [{ t: "div", s: { width: w + "px", borderRadius: "22px", backgroundColor: "#ffffff", borderWidth: "4px", borderColor: gn.color,
+      alignItems: "center", paddingTop: "18px", paddingBottom: "18px" },
+      c: [
+        { t: "div", s: { fontSize: "44px" }, c: ["📱 " + gn.icon] },
+        { t: "div", s: { fontSize: "19px", color: "#333355", marginTop: "6px" }, c: [rg.t("Kaveri haluaa pelata", "A friend wants to play", "Un amigo quiere jugar")] },
+        { t: "div", s: { fontSize: "28px", fontWeight: "700", color: "#1d1d3a", marginTop: "4px", marginBottom: "16px" }, c: [gn.name] },
+        { t: "div", s: { flexDirection: "row", justifyContent: "center" }, c: [
+          btn(__INV_YES, "✔ " + rg.t("Kyllä", "Yes", "Sí"), "#2a9d4f"),
+          btn(__INV_NO, "✖ " + rg.t("Ei", "No", "No"), "#8d99ae")
+        ] }
+      ] }] };
+}
 
 function __netLinks() {
   var a = [];
@@ -496,15 +607,32 @@ function __netEvent(ev) {
     rg.net.state = ev.state || "off"; rg.net.role = ev.role || "";
     __net.links = {};
     var ls = ev.links || [];
+    var invLink = false;
     for (var i = 0; i < ls.length; i++) {
-      __net.links[ls[i].id] = { id: String(ls[i].id), name: ls[i].name || "", game: "", host: false };
-      __netHello(ls[i].id, false);
+      __net.links[ls[i].id] = { id: String(ls[i].id), name: ls[i].name || "", game: "", host: false, via: ls[i].via || "" };
+      if (ls[i].via) invLink = true;
     }
     __netLinks();
+    // an invite's link lasts while both are in the game it was for
+    rg.net.session = ev.session || "";
+    if (invLink && rg.net.session !== __game) {
+      rg.net.session = "";
+      __net.links = {}; __netLinks();
+      __cmds.push(["net", "close", null]);
+    } else {
+      for (var j = 0; j < ls.length; j++) __netHello(ls[j].id, false);
+    }
+    __inv.info = true;
+    if (__inv.want) __inviteGo();
     return;
   } else if (ev.type === "state") {
     rg.net.state = String(ev.state); rg.net.reason = ev.reason || "";
-    if (ev.state === "off" || ev.state === "error") { __net.links = {}; __netLinks(); if (ev.state === "off") rg.net.role = ""; }
+    if (ev.state === "off" || ev.state === "error") {
+      __net.links = {}; __netLinks(); if (ev.state === "off") rg.net.role = "";
+      rg.net.session = ""; __inv.inn = null;
+      // nobody answered the invite (no paired device with the app on the screen)
+      if (__inv.out) { __inv.out = null; __invEvent(ev.reason === "no-friend" ? "none" : "declined"); }
+    }
     out = { type: "state", state: rg.net.state, reason: rg.net.reason };
   } else if (ev.type === "peers") {
     rg.net.peers = ev.peers || [];
@@ -513,13 +641,22 @@ function __netEvent(ev) {
     // a link is up: say which game this phone is in; "join" comes with the answer
     var p0 = ev.peer || {};
     if (ev.role) rg.net.role = ev.role;
-    __net.links[p0.id] = { id: String(p0.id), name: p0.name || "", game: "", host: false };
+    __net.links[p0.id] = { id: String(p0.id), name: p0.name || "", game: "", host: false, via: p0.via || "" };
     __netLinks();
     __netHello(p0.id, false);
+    // this phone reached a friend for its invite: ask now
+    if (p0.via === "reach" && __inv.out && !__inv.out.sent) {
+      __netSend(p0.id, { $: "inv", g: __game, n: rg.net.name });
+      __inv.out.sent = true;
+      __invEvent("sent", __net.links[p0.id]);
+    }
     return;
   } else if (ev.type === "leave") {
     var p1 = ev.peer || {}, had = __net.links[p1.id];
     delete __net.links[p1.id]; __netLinks();
+    if (__inv.inn && __inv.inn.from === p1.id) __inv.inn = null;
+    if (!rg.net.links.length) rg.net.session = "";
+    if (__inv.out && !rg.net.links.length) { __inv.out = null; __invEvent("declined"); }
     if (had) out = { type: "leave", peer: had };
   } else if (ev.type === "data") {
     var m = null;
@@ -532,14 +669,40 @@ function __netEvent(ev) {
       var was = l.game;
       l.game = String(m.g || ""); l.host = !!m.h; if (m.n) l.name = String(m.n);
       __netLinks();
-      // a guest goes where its host goes
-      if (l.host && rg.net.role === "guest" && l.game !== __game) {
+      // a guest goes where its host goes (not on an invite's link: there the
+      // other only asks, and the link ends when either leaves the game)
+      if (l.via && rg.net.session && was === rg.net.session && l.game !== rg.net.session) {
+        rg.net.session = "";
+        __cmds.push(["net", "close", null]);
+      } else if (l.host && rg.net.role === "guest" && l.game !== __game && !l.via) {
         if (m.l) { if (!__launcher) rg.exit(); }
         else rg.launch(l.game);
       }
       if (l.game === __game && was !== __game) out = { type: "join", peer: l };
       else if (l.game !== __game && was === __game) out = { type: "leave", peer: l };
       else if (l.game !== __game) out = { type: "other-game", peer: l, game: l.game };
+    } else if (m.$ === "inv") {
+      if (!l) return;
+      // busy: playing with someone, or another invite on the screen
+      if (__inv.inn || __inv.out || rg.net.session || rg.net.links.length > 1) { __netSend(ev.from, { $: "inv-no", busy: 1 }); return; }
+      __inv.inn = { from: String(ev.from), game: String(m.g || ""), name: String(m.n || l.name || ""), t0: Date.now() };
+      rg.sound("note");
+      rg.vibrate([40, 60, 40]);
+      out = { type: "invite", state: "asked", peer: l, game: __inv.inn.game };
+    } else if (m.$ === "inv-x") {
+      if (__inv.inn && __inv.inn.from === String(ev.from)) __inv.inn = null;
+      return;
+    } else if (m.$ === "inv-ok") {
+      if (!__inv.out) return;
+      __inv.out = null;
+      __cmds.push(["net", "session", { game: __game }]);
+      rg.net.session = __game;
+      out = { type: "invite", state: "accepted", peer: l || null };
+    } else if (m.$ === "inv-no") {
+      if (!__inv.out) return;
+      __inv.out = null;
+      __cmds.push(["net", "close", null]);
+      out = { type: "invite", state: "declined", peer: l || null };
     } else if (m.g === __game) {
       out = { type: "message", from: String(ev.from), data: m.d };
     }
@@ -665,6 +828,7 @@ function __frameObj(arg) {
     else if (e.type === "pointerdown") {
       __downTarget[e.pointer] = e.id;
       if (e.id === __CLOSE) continue;
+      if (__inv.inn) continue;   // the invite popup covers the game
       var hd = __handler(e.id, "pointerdown");
       if (hd) { hd(info); continue; }
       __orbitDown(e);
@@ -674,6 +838,11 @@ function __frameObj(arg) {
       else if (typeof onPointerDown === "function") onPointerDown(e.x, e.y, info);
     } else if (e.type === "pointerup") {
       if (e.id === __CLOSE) { if (__downTarget[e.pointer] === __CLOSE) __close(); __downTarget[e.pointer] = undefined; continue; }
+      if (__inv.inn) {
+        if ((e.id === __INV_YES || e.id === __INV_NO) && __downTarget[e.pointer] === e.id) __invAnswer(e.id === __INV_YES);
+        __downTarget[e.pointer] = undefined;
+        continue;
+      }
       // a drag that turned the orbit camera is not a tap
       info.dragged = __orbitUp(e);
       var hu = __handler(e.id, "pointerup");
@@ -693,6 +862,7 @@ function __frameObj(arg) {
     }
   }
   __orbitFrame(a.dt);
+  __invFrame();
   if (typeof tick === "function") tick(a.dt, __input);
   __handlers = {};
   __ids = 0;
@@ -767,6 +937,7 @@ function __overlay() {
     if (left) pos.left = "8px"; else pos.left = (width - 48) + "px";
     o.push({ t: "div", id: __CLOSE, s: pos, c: [{ t: "div", s: { fontSize: "22px", fontWeight: "700", color: "#ffffff" }, c: ["✕"] }] });
   }
+  if (__inv.inn) o.push(__invPopup());
   return o;
 }
 
@@ -795,7 +966,8 @@ function __start(arg) {
   __menu = a.menu !== false;
   __app = !!a.app;
   __net.links = {};
-  rg.net.peers = []; rg.net.links = []; rg.net.reason = "";
+  rg.net.peers = []; rg.net.links = []; rg.net.reason = ""; rg.net.session = "";
+  __inv.want = false; __inv.info = false; __inv.out = null; __inv.inn = null; __inv.closeAt = 0;
   rg.remote.state = "off"; rg.remote.url = ""; rg.remote.clients = 0; rg.remote.reason = "";
   var rw = __remoteWait;
   __remoteWait = false;

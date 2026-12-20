@@ -12,6 +12,13 @@
 // 50 €. Surprise cards, a kiosk and a park where the fees end up.
 // The game ends after the chosen rounds, or when someone cannot pay: the
 // richest wins. The houses are Talot's (lib/house.ts), the rules lib/rules.ts.
+//
+// Two phones or tablets (rg.net): opening the game invites a paired one
+// nearby; two players, the one that invited is player 1. Both run the same
+// game: every choice (a throw with its dice, a dialog's button, the build
+// menu) goes to the other with the game's state before it, and the other
+// plays it when it has come to the same step. Only the player whose turn it
+// is can touch anything; speech is said on that player's device only.
 
 import { N, SQ, START, JAIL, PARK, POLICE, KIOSK, PASS_BONUS, JAIL_FINE, KIOSK_FEE, MAX_LEVEL, BLOCK_COLORS, CARDS,
   Game, newGame as rulesNew, baseRent, buildCost, rent, rentAt, canBuild, buildable, wholeBlock, worth, buy, build, pay, path, stepsTo, drawCard,
@@ -104,6 +111,14 @@ function loadSetup() {
     if (s) { setupN = s.n; setupAi = s.ai; setupCol = s.col; setupName = s.name; setupRounds = s.rounds; }
   } catch (e) { }
 }
+// two devices (rg.net)
+let net = false;
+let myIdx = 0;                  // this device's player in a net game
+let netNote = "";               // the menu's line about the invite / the friend
+let netQueue: any[] = [];       // the friend's choices waiting for this device to reach the same step
+let netWait = 0;
+// a player this device may play for: not the phone, and in a net game only its own
+function mine(k: number): boolean { return !g.players[k].ai && (!net || k === myIdx); }
 let builtLevel: number[] = []; // the levels drawn in 3D
 let dropT: number[] = [];
 let overview = false;
@@ -116,6 +131,8 @@ function rnd(): number { return rg.random(); }
 // queue: said after what is playing instead of cutting it.
 let sayUntil = 0;
 function say(ids: any, queue?: boolean) {
+  // a net game: said only on the device whose turn it is (not twice, a moment apart)
+  if (net && phase === "play" && !mine(g.cur)) return;
   const a = Array.isArray(ids) ? ids : [ids];
   let len = 0;
   for (const id of a) if (id) len += SAYLEN[id] || 0.9;
@@ -535,11 +552,16 @@ function cull() {
 
 // ---- the game's flow -----------------------------------------------------------------
 function startGame() {
+  rg.net.cancelInvite();
   const toks: number[] = [], ais: boolean[] = [];
   for (let k = 0; k < setupN; k++) { toks.push(setupCol[k]); ais.push(setupAi[k]); }
   g = rulesNew(toks, ais, setupRounds, rnd);
   g.players.forEach((p, k) => { if (setupName[k]) p.name = setupName[k]; });
   rg.save("setup", JSON.stringify({ n: setupN, ai: setupAi, col: setupCol, name: setupName, rounds: setupRounds }));
+  begin();
+}
+// the game g on the screen, from its first turn
+function begin() {
   shown = g.players.map(() => START);
   phase = "play"; overT = 0; floats = []; saidRoll = 0; camSet = false; overview = false; userYaw = 0;
   scene();
@@ -547,12 +569,14 @@ function startGame() {
   startTurn();
 }
 function save() {
+  if (net) return;
   if (phase !== "play" || g.over) { rg.save("game", ""); return; }
   rg.save("game", JSON.stringify(g));
 }
 function resume() {
   const s = rg.load("game", "");
   if (!s) return;
+  rg.net.cancelInvite();
   g = JSON.parse(s);
   shown = g.players.map((p) => p.pos);
   phase = "play"; overT = 0; floats = []; camSet = false; overview = false; userYaw = 0;
@@ -575,11 +599,11 @@ function startTurn() {
   }
   save();
 }
-function roll(jail: boolean) {
+function roll(jail: boolean, v?: number[]) {
   if (step !== "turn" && !(jail && step === "dialog")) return;
   dlg = null;
   rollJail = jail;
-  dice = [rg.range(1, 6), rg.range(1, 6)];
+  dice = v ? v.slice() : [rg.range(1, 6), rg.range(1, 6)];
   rollClock = 0;
   step = "rolling"; aiClock = 0;
   const c = dieHome();
@@ -755,7 +779,8 @@ function info(title: string, text: string, icon: string, color: string, clip: st
 }
 
 function card() {
-  const c = drawCard(g, rnd), id = CARDS[c], p = P();
+  // a net game: a new deck is shuffled the same on both devices
+  const c = drawCard(g, net ? sameRnd() : rnd), id = CARDS[c], p = P();
   const next = (fn: () => void) => () => { dlg = null; fn(); };
   let act: () => void = () => endTurn();
   if (id === "loysit") act = () => { p.money += 50; float(g.cur, "+50 €", "#06d6a0"); rg.sound("coin"); endTurn(); };
@@ -938,14 +963,14 @@ function DieView(cx: number, cy: number, h: number, m: number[], lift: number, o
 }
 function Dice3() {
   const p = P();
-  if (step === "turn" && !p.ai && !dlg && !overview) {
+  if (step === "turn" && mine(g.cur) && !dlg && !overview) {
     const c = dieHome(), s = 1 + Math.sin(t * 5) * 0.04;
     const out: any[] = [];
     for (let k = 0; k < 2; k++) {
       const m = mmul(mmul(rotX(-0.42 + Math.sin(t * 2 + k) * 0.12), rotY(0.5 + Math.sin(t * 1.3 + k * 2) * 0.25)), BASE[k ? 4 : 0]);
-      out.push(DieView(c[0] + (k ? 42 : -42), c[1] - 10, 30 * s, m, 6, () => roll(false), "die" + k));
+      out.push(DieView(c[0] + (k ? 42 : -42), c[1] - 10, 30 * s, m, 6, () => act({ a: "roll" }), "die" + k));
     }
-    out.push(<div className="dietip" id="dietip" style={{ left: c[0] - 90, top: c[1] + 46 }} onClick={() => roll(false)}>{rg.t("Napauta noppia!", "Tap the dice!", "¡Toca los dados!")}</div>);
+    out.push(<div className="dietip" id="dietip" style={{ left: c[0] - 90, top: c[1] + 46 }} onClick={() => act({ a: "roll" })}>{rg.t("Napauta noppia!", "Tap the dice!", "¡Toca los dados!")}</div>);
     return <div className="diewrap" style={{ left: 0, top: 0, width, height }}>{out}</div>;
   }
   if (step !== "rolling") return null;
@@ -972,6 +997,7 @@ function onPointerDown(x: number, y: number) {
 function onPointerUp() { drag.on = false; }
 function tick(dt: number, input: any) {
   t += dt;
+  if (net && phase === "play") netStep(dt);
   if (drag.on) {
     if (!input || !input.pointer || !input.pointer.down) drag.on = false;
     else {
@@ -1014,9 +1040,101 @@ function tick(dt: number, input: any) {
 function onBack() {
   if (phase === "setup" && pick) pick = null;
   else if (phase === "setup" || phase === "rules") { phase = "menu"; rg.stopSay(); }
-  else if (phase === "play" || phase === "over") { save(); phase = "menu"; rg.three("clear"); }
+  else if (phase === "play" || phase === "over") { save(); leaveNet(); phase = "menu"; rg.three("clear"); }
   else rg.exit();
 }
+
+// ---- two devices (rg.net) ---------------------------------------------------------
+// a choice made on this device: sent to the friend with the state before it, then played here
+function netKey(): string { return step + "|" + (dlg ? dlg.kind + ":" + dlg.btns.map((b: any) => b.id).join(",") : ""); }
+function act(m: any) {
+  if (phase !== "play" || !mine(g.cur)) return;
+  if (m.a === "roll" || m.id === "jroll") m.v = [rg.range(1, 6), rg.range(1, 6)];
+  if (net) rg.net.send({ t: "act", m, k: netKey(), s: g });
+  apply(m);
+}
+function apply(m: any) {
+  if (m.a === "roll") roll(false, m.v);
+  else if (m.a === "bmenu") buildMenu();
+  else if (m.a === "btn") {
+    if (m.id === "jroll") { roll(true, m.v); return; }
+    const b = dlg ? dlg.btns.filter((x: any) => x.id === m.id)[0] : null;
+    if (b && !b.off) b.act();
+    else if (!b && step === "dialog") endTurn();
+  }
+}
+// a random number generator both devices run the same (from the game's state)
+function sameRnd(): () => number {
+  let x = (g.round * 7919 + g.cur * 104729 + g.players.reduce((a, p) => a + p.money + p.pos, 0)) % 2147483647 || 1;
+  return () => { x = (x * 48271) % 2147483647; return x / 2147483647; };
+}
+// the friend's choices, each when this device has come to the same step
+// (its dice have stopped, its pawn has walked); after 12 s it is played anyway
+function netStep(dt: number) {
+  if (!netQueue.length) { netWait = 0; return; }
+  const q = netQueue[0];
+  netWait += dt;
+  if (netKey() !== q.k && netWait < 12) return;
+  netQueue.shift(); netWait = 0;
+  const late = netKey() !== q.k;
+  if (JSON.stringify(g) !== JSON.stringify(q.s)) resync(q.s);
+  // played anyway: from the step the friend was at
+  if (late) { dlg = null; step = q.k.split("|")[0]; }
+  apply(q.m);
+}
+// the friend's state differs from this one's: take it and redraw what it changed
+function resync(s: any) {
+  g = JSON.parse(JSON.stringify(s));
+  shown = g.players.map((p) => p.pos);
+  for (let i = 0; i < N; i++) if (SQ[i].kind === "plot" && (builtLevel[i] || 0) !== g.level[i]) setHouse(i, false);
+  flags();
+}
+function startNet() {
+  net = true; myIdx = 0; netNote = ""; netQueue = [];
+  loadSetup();
+  const c0 = setupCol[0], c1 = setupCol[1] !== c0 ? setupCol[1] : (c0 + 1) % COLS.length;
+  g = rulesNew([c0, c1], [false, false], setupRounds || 10, rnd);
+  begin();
+  rg.net.send({ t: "new", g });
+}
+function newNetGame() {
+  if (rg.net.role === "host") { rg.three("clear"); startNet(); } else { rg.net.send({ t: "again" }); rg.sound("click"); }
+}
+function leaveNet() {
+  if (!net) return;
+  net = false; netQueue = [];
+  rg.net.close();
+}
+function onNet(ev: any) {
+  if (ev.type === "invite") {
+    if (ev.state === "sent") netNote = rg.t("Kutsu lähti kaverille…", "Invite sent to your friend…", "Invitación enviada…");
+    else if (ev.state === "declined") netNote = rg.t("Kaveri ei voi nyt pelata.", "Your friend can't play now.", "Tu amigo no puede jugar ahora.");
+    else if (ev.state === "accepted") netNote = rg.t("Kaveri tulee!", "Your friend is coming!", "¡Tu amigo viene!");
+    else if (ev.state === "none") netNote = netNote ? rg.t("Kaveria ei löytynyt. Onko toinen laite auki ja pariliitetty?", "No friend found. Is the other device on and paired?", "No se encontró a nadie. ¿Está el otro aparato encendido y emparejado?") : "";
+  } else if (ev.type === "join") {
+    if (rg.net.role === "host" && !net) { rg.three("clear"); startNet(); }
+  } else if (ev.type === "leave") {
+    if (net) {
+      net = false; netQueue = [];
+      if (phase === "play" || phase === "over") rg.three("clear");
+      phase = "menu";
+      netNote = rg.t("Kaveri lopetti pelin.", "Your friend left the game.", "Tu amigo salió.");
+      rg.sound("lose");
+    }
+  } else if (ev.type === "message") {
+    const d = ev.data || {};
+    if (d.t === "new" && rg.net.role !== "host") {
+      if (phase === "play" || phase === "over") rg.three("clear");
+      net = true; myIdx = 1; netNote = ""; netQueue = [];
+      g = JSON.parse(JSON.stringify(d.g));
+      begin();
+    } else if (d.t === "act" && net && phase === "play") {
+      // only the friend's own turn (in the state it sent)
+      if (d.s && d.s.cur !== myIdx) netQueue.push(d);
+    } else if (d.t === "again" && rg.net.role === "host" && net && phase === "over") newNetGame();
+  }
+}
+function init() { rg.net.invite(); }
 function float(k: number, text: string, color: string) { floats.push({ k, text, color, t }); }
 
 // ---- the screen -------------------------------------------------------------------------
@@ -1050,7 +1168,7 @@ function Panels() {
         <div className="pcol" style={{ width: w - 40 }}>
           <div className="pname" style={{ color: tk.ink }}>{pName(k)}</div>
           <div className="money" style={{ color: tk.ink }}>{p.money + " €"}</div>
-          <div className="pinfo" style={{ color: tk.ink }}>{(p.ai ? "📱 " : "") + owned(g, k).length + "🏠" + (p.jail > 0 ? " 🔒" : "") + (p.free > 0 ? " 🔑" : "")}</div>
+          <div className="pinfo" style={{ color: tk.ink }}>{(p.ai ? "📱 " : net && k === myIdx ? "⭐ " : "") + owned(g, k).length + "🏠" + (p.jail > 0 ? " 🔒" : "") + (p.free > 0 ? " 🔑" : "")}</div>
         </div>
       </div>
     );
@@ -1091,10 +1209,12 @@ function MiniMap() {
 function Bottom() {
   const p = P();
   const btns: any[] = [];
-  if (step === "turn" && !p.ai && !dlg) {
-    btns.push(<div className="btn go" id="roll" onClick={() => roll(false)}>{"🎲 " + rg.t("Heitä", "Throw", "Tirar")}</div>);
-    if (buildable(g, g.cur).length) btns.push(<div className="btn open" id="buildmenu" onClick={() => buildMenu()}>{"🔨 " + rg.t("Rakenna", "Build", "Construir")}</div>);
+  if (step === "turn" && mine(g.cur) && !dlg) {
+    btns.push(<div className="btn go" id="roll" onClick={() => act({ a: "roll" })}>{"🎲 " + rg.t("Heitä", "Throw", "Tirar")}</div>);
+    if (buildable(g, g.cur).length) btns.push(<div className="btn open" id="buildmenu" onClick={() => act({ a: "bmenu" })}>{"🔨 " + rg.t("Rakenna", "Build", "Construir")}</div>);
   }
+  // a net game: the friend's turn
+  if (net && !mine(g.cur) && phase === "play") btns.push(<div className="waitnote">{"⏳ " + rg.t("Kaverin vuoro", "Your friend's turn", "Turno de tu amigo")}</div>);
   const dd: any[] = [];
   if (dice[0] && step !== "rolling") for (let k = 0; k < 2; k++) dd.push(SmallDie(dice[k]));
   return (
@@ -1135,7 +1255,7 @@ function Deed(i: number) {
 const DW = 316;
 function Dialog() {
   if (!dlg) return null;
-  const d = dlg, human = !P().ai;
+  const d = dlg, human = mine(g.cur);
   const x = (width - DW) / 2, y = Math.max(8, Math.min(MAP + 16, height - BOTH - 350));
   const body: any[] = [];
   if (d.icon) body.push(<div className="dicon">{d.icon}</div>);
@@ -1145,9 +1265,9 @@ function Dialog() {
   for (const b of d.btns) {
     if (!human) continue;
     if (b.off) btns.push(<div className={"btn dbtn off " + b.cls}>{b.label}</div>);
-    else btns.push(<div className={"btn dbtn " + b.cls} id={b.id} onClick={b.act}>{b.label}</div>);
+    else btns.push(<div className={"btn dbtn " + b.cls} id={b.id} onClick={() => act({ a: "btn", id: b.id })}>{b.label}</div>);
   }
-  if (!human) btns.push(<div className="thinking">{"📱 " + rg.t("Puhelin miettii…", "The phone is thinking…", "El teléfono piensa…")}</div>);
+  if (!human) btns.push(<div className="thinking">{net ? "⏳ " + rg.t("Kaverin vuoro", "Your friend's turn", "Turno de tu amigo") : "📱 " + rg.t("Puhelin miettii…", "The phone is thinking…", "El teléfono piensa…")}</div>);
   const out: any[] = [
     <div className="dialog" style={{ left: x, top: y, width: DW }}>
       <div className="dhead" style={{ backgroundColor: d.color }}><div className="dtitle">{d.title}</div></div>
@@ -1195,8 +1315,8 @@ function Over() {
       <div className="wintitle" style={{ marginTop: 40 + Math.sin(overT * 3) * 6 }}>{"🏆 " + rg.t(wn + " voitti!", wn + " wins!", "¡" + wn + " gana!")}</div>
       <div className="winsub">{rg.t("Rikkain voittaa: rahat, tontit ja talot yhteensä.", "The richest wins: money, plots and houses together.", "Gana el más rico: dinero, terrenos y casas.")}</div>
       {rows}
-      {overT > 1 ? <div className="btn go wide" id="again" onClick={() => { phase = "setup"; rg.three("clear"); rg.sound("click"); }}>{rg.t("Uusi peli", "New game", "Nueva partida")}</div> : null}
-      {overT > 1 ? <div className="btn back wide" id="tomenu" onClick={() => { phase = "menu"; rg.three("clear"); rg.sound("click"); }}>{rg.t("← Valikkoon", "← Menu", "← Menú")}</div> : null}
+      {overT > 1 ? <div className="btn go wide" id="again" onClick={() => { if (net) { newNetGame(); return; } phase = "setup"; rg.three("clear"); rg.sound("click"); }}>{rg.t("Uusi peli", "New game", "Nueva partida")}</div> : null}
+      {overT > 1 ? <div className="btn back wide" id="tomenu" onClick={() => { leaveNet(); phase = "menu"; rg.three("clear"); rg.sound("click"); }}>{rg.t("← Valikkoon", "← Menu", "← Menú")}</div> : null}
     </div>
   );
 }
@@ -1215,6 +1335,8 @@ function Menu() {
       {saved ? <div className="btn go wide" id="resume" onClick={resume}>{"▶ " + rg.t("Jatka peliä", "Continue", "Continuar")}</div> : null}
       <div className="btn open wide" id="new" onClick={() => { loadSetup(); pick = null; phase = "setup"; rg.sound("click"); say("kt_kuka_pelaa"); }}>{"🎲 " + rg.t("Uusi peli", "New game", "Nueva partida")}</div>
       <div className="btn back wide" id="rules" onClick={() => { phase = "rules"; rg.sound("click"); say("kt_ohje"); }}>{"❓ " + rg.t("Säännöt", "Rules", "Reglas")}</div>
+      {rg.net.available && !rg.net.connected() ? <div className="btn open wide" id="invite" onClick={() => { rg.sound("click"); netNote = rg.t("Etsitään kaveria…", "Looking for your friend…", "Buscando a tu amigo…"); rg.net.invite(); }}>{"📱📱 " + rg.t("Kutsu kaveri", "Invite a friend", "Invitar a un amigo")}</div> : null}
+      {netNote ? <div className="netnote">{netNote}</div> : null}
     </div>
   );
 }

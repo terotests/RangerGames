@@ -45,6 +45,14 @@ import java.util.concurrent.Executors;
  * Insecure RFCOMM is tried first so that two phones that were never paired
  * connect without a pairing dialog where the phones allow it; a secure
  * socket (which pairs) is the fallback.
+ *
+ * Invites (rg.net.invite): while the app is on the screen the server socket
+ * is open even when nobody hosts (the "lobby"), so a paired phone or tablet
+ * can reach this one without anybody pressing anything. "reach" connects to
+ * the paired devices that answer and makes this one the leader (role
+ * "host"); a link that came in through the lobby makes this one a guest.
+ * Such links carry `via` ("reach" / "lobby") so the game does not follow
+ * the other's games; `session` is the game the two agreed to play.
  */
 final class Bluetooth {
     static final int REQ_PERM = 43;
@@ -68,15 +76,25 @@ final class Bluetooth {
     private String pending;
     private String pendingId;
     private boolean receiverOn;
+    /** the activity is on the screen: the lobby may listen */
+    private boolean resumed;
+    /** this device reached the other (an invite): it leads, like a host */
+    private boolean lead;
+    /** the game an invite was accepted for ("" none) */
+    private String session = "";
+    /** a reach in progress: the sockets being tried */
+    private final List<BluetoothSocket> trying = new ArrayList<>();
 
     private final class Link {
         final String id;
         final String name;
         final BluetoothSocket socket;
         final OutputStream os;
+        final String via;
 
-        Link(BluetoothSocket s) throws IOException {
+        Link(BluetoothSocket s, String via) throws IOException {
             socket = s;
+            this.via = via;
             BluetoothDevice d = s.getRemoteDevice();
             id = d.getAddress();
             name = deviceName(d);
@@ -114,12 +132,12 @@ final class Bluetooth {
     }
 
     private synchronized String role() {
-        return hosting ? "host" : links.isEmpty() ? "" : "guest";
+        return hosting || lead ? "host" : links.isEmpty() ? "" : "guest";
     }
 
-    private void peerEvent(String type, String id, String name) {
+    private void peerEvent(String type, String id, String name, String via) {
         try {
-            emit(new JSONObject().put("type", type).put("role", role()).put("peer", new JSONObject().put("id", id).put("name", name)));
+            emit(new JSONObject().put("type", type).put("role", role()).put("peer", new JSONObject().put("id", id).put("name", name).put("via", via)));
         } catch (Exception ignored) {
         }
     }
@@ -165,14 +183,15 @@ final class Bluetooth {
             // a game started: the links stay up, the game gets them
             try {
                 JSONArray ls = new JSONArray();
-                String m, role;
+                String m, role, ses;
                 synchronized (this) {
-                    for (Link l : links.values()) ls.put(new JSONObject().put("id", l.id).put("name", l.name));
+                    for (Link l : links.values()) ls.put(new JSONObject().put("id", l.id).put("name", l.name).put("via", l.via));
                     m = mode;
                     role = role();
+                    ses = session;
                 }
                 emit(new JSONObject().put("type", "info").put("available", adapter != null).put("kind", "bluetooth")
-                        .put("name", myName()).put("state", m).put("role", role).put("links", ls));
+                        .put("name", myName()).put("state", m).put("role", role).put("links", ls).put("session", ses));
             } catch (Exception ignored) {
             }
             return;
@@ -183,6 +202,16 @@ final class Bluetooth {
         }
         if (op.equals("send")) {
             send(a != null ? a.optString("to", "") : "", a != null ? a.optString("text", "") : "");
+            return;
+        }
+        if (op.equals("session")) {
+            synchronized (this) {
+                session = a != null ? a.optString("game", "") : "";
+            }
+            return;
+        }
+        if (op.equals("reach")) {
+            reach();
             return;
         }
         if (adapter == null) {
@@ -322,6 +351,23 @@ final class Bluetooth {
     private void host() {
         close(true);
         hosting = true;
+        if (!listen()) {
+            hosting = false;
+            state("error", "unavailable");
+            return;
+        }
+        state("hosting", null);
+        if (pending == null) visible();
+    }
+
+    /**
+     * The server socket open (if it is not): a host's guests and, when
+     * nobody hosts, a paired device's invite come in through it.
+     */
+    private boolean listen() {
+        synchronized (this) {
+            if (server != null) return true;
+        }
         final BluetoothServerSocket s;
         try {
             BluetoothServerSocket ss;
@@ -333,14 +379,11 @@ final class Bluetooth {
             s = ss;
         } catch (IOException | SecurityException e) {
             Log.w(TAG, "listen", e);
-            state("error", "unavailable");
-            return;
+            return false;
         }
         synchronized (this) {
             server = s;
         }
-        state("hosting", null);
-        if (pending == null) visible();
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -351,9 +394,11 @@ final class Bluetooth {
                     } catch (IOException e) {
                         return; // closed
                     }
-                    boolean full;
+                    boolean full, host;
                     synchronized (Bluetooth.this) {
-                        full = server != s || links.size() >= max;
+                        host = hosting;
+                        // the lobby takes one link, and none while this one reaches out
+                        full = server != s || links.size() >= (host ? max : 1) || (!host && (lead || !trying.isEmpty()));
                     }
                     if (full) {
                         try {
@@ -362,12 +407,160 @@ final class Bluetooth {
                         }
                         continue;
                     }
-                    opened(c);
+                    opened(c, host ? "" : "lobby");
                 }
             }
         }, "rg-bt-accept");
         t.setDaemon(true);
         t.start();
+        return true;
+    }
+
+    /** The lobby: listening while the app is on the screen, without asking anything. */
+    private void lobby() {
+        boolean want;
+        synchronized (this) {
+            want = resumed && server == null;
+        }
+        if (!want || adapter == null) return;
+        try {
+            if (!adapter.isEnabled() || !hasConnect()) return;
+        } catch (SecurityException e) {
+            return;
+        }
+        listen();
+    }
+
+    /** The app came on the screen: others can reach it. */
+    void resume() {
+        synchronized (this) {
+            resumed = true;
+        }
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                lobby();
+            }
+        });
+    }
+
+    /** The app went off the screen: the lobby closes (a host and the links stay). */
+    void pause() {
+        BluetoothServerSocket s = null;
+        synchronized (this) {
+            resumed = false;
+            if (!hosting) {
+                s = server;
+                server = null;
+            }
+        }
+        if (s != null) {
+            try {
+                s.close();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    // ---- reaching a paired device (an invite) ----
+
+    /** Whether a bonded device may be a phone, tablet or computer (not headphones, a car or a watch). */
+    private static boolean player(BluetoothDevice d) {
+        BluetoothClass k;
+        try {
+            k = d.getBluetoothClass();
+        } catch (SecurityException e) {
+            return false;
+        }
+        if (k == null) return true;
+        int major = k.getMajorDeviceClass();
+        return major == BluetoothClass.Device.Major.PHONE || major == BluetoothClass.Device.Major.COMPUTER
+                || major == BluetoothClass.Device.Major.MISC || major == BluetoothClass.Device.Major.UNCATEGORIZED;
+    }
+
+    /**
+     * Connects to the paired devices that have RangerGames open (their
+     * lobby answers), all at once; the first one to answer is linked and
+     * this device leads. Nothing is asked of the user: without Bluetooth,
+     * the permission or a paired device it ends quietly.
+     */
+    private void reach() {
+        List<BluetoothDevice> to = new ArrayList<>();
+        try {
+            if (adapter == null || !adapter.isEnabled() || !hasConnect()) {
+                state("off", "no-friend");
+                return;
+            }
+            for (BluetoothDevice d : adapter.getBondedDevices()) if (player(d)) to.add(d);
+        } catch (SecurityException e) {
+            state("off", "no-friend");
+            return;
+        }
+        synchronized (this) {
+            if (!links.isEmpty() || hosting || !trying.isEmpty()) return;
+        }
+        if (to.isEmpty()) {
+            state("off", "no-friend");
+            return;
+        }
+        stopDiscovery();
+        state("connecting", null);
+        final int[] left = {to.size()};
+        for (final BluetoothDevice d : to) {
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    BluetoothSocket s = attempt(d, true);
+                    if (s == null) s = attempt(d, false);
+                    boolean first = false, last;
+                    synchronized (Bluetooth.this) {
+                        left[0]--;
+                        last = left[0] == 0;
+                        if (s != null && links.isEmpty() && mode.equals("connecting")) {
+                            first = true;
+                            lead = true;
+                        }
+                        if (last) trying.clear();
+                    }
+                    if (first) {
+                        opened(s, "reach");
+                        return;
+                    }
+                    if (s != null) quietClose(s);
+                    boolean none;
+                    synchronized (Bluetooth.this) {
+                        none = last && links.isEmpty();
+                    }
+                    if (none) state("off", "no-friend");
+                }
+            }, "rg-bt-reach");
+            t.setDaemon(true);
+            t.start();
+        }
+    }
+
+    /** One try at a device during a reach (kept in `trying` so that close() can stop it). */
+    private BluetoothSocket attempt(BluetoothDevice d, boolean insecure) {
+        BluetoothSocket s = null;
+        try {
+            s = insecure ? d.createInsecureRfcommSocketToServiceRecord(SERVICE) : d.createRfcommSocketToServiceRecord(SERVICE);
+            synchronized (this) {
+                trying.add(s);
+            }
+            s.connect();
+            synchronized (this) {
+                trying.remove(s);
+            }
+            return s;
+        } catch (IOException | SecurityException e) {
+            if (s != null) {
+                synchronized (this) {
+                    trying.remove(s);
+                }
+                quietClose(s);
+            }
+            return null;
+        }
     }
 
     // ---- finding and joining ----
@@ -471,7 +664,7 @@ final class Bluetooth {
                         return;
                     }
                 }
-                opened(s);
+                opened(s, "");
             }
         }, "rg-bt-join");
         t.setDaemon(true);
@@ -513,10 +706,10 @@ final class Bluetooth {
     // ---- the links ----
 
     /** A socket is up (accepted by the host or connected by a guest): read its lines. */
-    private void opened(BluetoothSocket s) {
+    private void opened(BluetoothSocket s, String via) {
         final Link l;
         try {
-            l = new Link(s);
+            l = new Link(s, via);
         } catch (IOException e) {
             return;
         }
@@ -528,7 +721,7 @@ final class Bluetooth {
         }
         // a guest is connected; a host is when it is full
         if (full) state("connected", null);
-        peerEvent("open", l.id, l.name);
+        peerEvent("open", l.id, l.name, l.via);
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -554,10 +747,15 @@ final class Bluetooth {
             was = links.get(l.id) == l;
             if (was) links.remove(l.id);
             host = hosting;
+            // an invite's link is over with its last link
+            if (links.isEmpty()) {
+                lead = false;
+                session = "";
+            }
         }
         quietClose(l.socket);
         if (!was) return;
-        peerEvent("leave", l.id, l.name);
+        peerEvent("leave", l.id, l.name, l.via);
         String m;
         synchronized (this) {
             m = mode;
@@ -597,19 +795,24 @@ final class Bluetooth {
         }
     }
 
-    /** Everything off: the server, the links, the search. */
+    /** Everything off: hosting, the links, the search, a reach. The lobby stays while the app is on the screen. */
     void close(boolean quiet) {
         stopDiscovery();
         List<Link> all;
+        List<BluetoothSocket> tries;
         BluetoothServerSocket s;
         String was;
         synchronized (this) {
             all = new ArrayList<>(links.values());
             links.clear();
+            tries = new ArrayList<>(trying);
+            trying.clear();
             s = server;
             server = null;
             was = mode;
             hosting = false;
+            lead = false;
+            session = "";
             mode = "off";
         }
         if (s != null) {
@@ -618,11 +821,17 @@ final class Bluetooth {
             } catch (IOException ignored) {
             }
         }
+        for (BluetoothSocket t : tries) quietClose(t);
         for (Link l : all) quietClose(l.socket);
         if (!quiet && !was.equals("off")) state("off", null);
+        // back to listening (a host() after this opens it for itself)
+        lobby();
     }
 
     void destroy() {
+        synchronized (this) {
+            resumed = false;
+        }
         close(true);
         writer.shutdownNow();
     }
