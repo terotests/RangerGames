@@ -56,3 +56,6 @@
 .lane { position: absolute; width: 36px; height: 324px; border-radius: 18px; opacity: 0.18; }
 .lw { background-color: #ffffff; }
 .ly { background-color: #ffd23f; }
+
+/* two devices: the invite's / the friend's line on the menu */
+.netnote { margin-top: 8px; font-size: 16px; color: #ffffff; text-align: center; padding-left: 16px; padding-right: 16px; }
