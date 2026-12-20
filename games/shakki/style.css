@@ -69,3 +69,6 @@
 .pickimg { width: 56px; height: 56px; }
 .bigicon { font-size: 56px; margin-bottom: 4px; }
 .again { background-color: #06d6a0; width: 220px; }
+
+/* the invite's / the friend's line on the menu (two devices) */
+.netnote { margin-top: 10px; font-size: 17px; color: #f2e8cf; text-align: center; padding-left: 16px; padding-right: 16px; }
