@@ -291,7 +291,7 @@ function tick(dt: number, input: any) {
   if (drag && input && input.pointer) {
     const pp = input.pointer;
     if (Math.abs(pp.x - drag.x) + Math.abs(pp.y - drag.y) > 8) drag.moved = true;
-    drag.x = pp.x; drag.y = pp.y;
+    if (drag.moved) { drag.x = pp.x; drag.y = pp.y; } // until then x/y stay where the press began
     if (!pp.down) onPointerUp(pp.x, pp.y);
   }
   if (anim) { anim.k += dt / 0.2; if (anim.k >= 1) anim = null; }
