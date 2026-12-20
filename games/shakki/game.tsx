@@ -49,6 +49,11 @@ rg.seed(Math.floor(Date.now() % 100000) + 1);
 function img(p: number) { return rg.asset("img/" + (p > 0 ? "w" : "b") + LETTER[Math.abs(p)] + ".png"); }
 function flipped() { return (vsPhone || net) && humanSide < 0; }
 function phoneTurn() { return vsPhone && g.side !== humanSide; }
+// dragging a piece (besides tap the piece, tap the square): the square it
+// started from, where the finger is, whether it has moved; skipClick eats
+// the tap that ends a drag (or the one that started it with a selection)
+let drag: { sq: number; x: number; y: number; moved: boolean } | null = null;
+let skipClick = false;
 // a net game: the friend's turn (this device waits and cannot touch the board)
 function friendTurn() { return net && g.side !== mySide; }
 function lastMove() { return g.hist.length ? g.hist[g.hist.length - 1].m : 0; }
@@ -145,6 +150,41 @@ function tap(sq: number) {
   }
   if (sel >= 0) rg.sound("tick");
   sel = -1; targets = [];
+}
+
+// a finger down on a square: one's own piece can be dragged to where it can go
+function dragStart(sq: number, info: any) {
+  skipClick = false;
+  drag = null;
+  if (screen !== "play" || over || anim || phoneTurn() || friendTurn() || promoMoves.length) return;
+  if (g.b[sq] * g.side <= 0) return;
+  if (sq !== sel) { tap(sq); skipClick = true; }
+  if (sel === sq) drag = { sq, x: info.x, y: info.y, moved: false };
+}
+
+// the square under a point on the screen (-1: off the board)
+function squareUnder(x: number, y: number): number {
+  const b = rg.box("board");
+  if (!b) return -1;
+  const col = Math.floor((x - b.x) / SQ), row = Math.floor((y - b.y) / SQ);
+  if (col < 0 || col > 7 || row < 0 || row > 7) return -1;
+  return squareAt(row, col);
+}
+
+function onPointerUp(x: number, y: number) {
+  if (!drag) return;
+  const d = drag;
+  drag = null;
+  if (!d.moved) return;
+  skipClick = true;
+  const to = squareUnder(x, y);
+  if (to >= 0 && to !== d.sq && targets.indexOf(to) >= 0) tap(to);
+  else rg.sound("tick");
+}
+
+function tapSquare(sq: number) {
+  if (skipClick) { skipClick = false; return; }
+  tap(sq);
 }
 
 function choosePromo(kind: number) {
@@ -246,8 +286,14 @@ function showHint() {
   rg.sound("star");
 }
 
-function tick(dt: number) {
+function tick(dt: number, input: any) {
   t += dt;
+  if (drag && input && input.pointer) {
+    const pp = input.pointer;
+    if (Math.abs(pp.x - drag.x) + Math.abs(pp.y - drag.y) > 8) drag.moved = true;
+    drag.x = pp.x; drag.y = pp.y;
+    if (!pp.down) onPointerUp(pp.x, pp.y);
+  }
   if (anim) { anim.k += dt / 0.2; if (anim.k >= 1) anim = null; }
   if (over) overClock += dt;
   if (screen === "play" && !over && !anim && phoneTurn()) {
@@ -295,11 +341,13 @@ function Board() {
       if (sq === kingSq) kids.push(<div className={st === "mate" ? "danger mate" : "danger"} />);
       const p = g.b[sq];
       const moving = anim && anim.t === sq;
-      if (p && !moving) kids.push(<img className="piece" src={img(p)} />);
+      const dragged = drag && drag.moved && drag.sq === sq;
+      if (p && !moving && !dragged) kids.push(<img className="piece" src={img(p)} />);
+      if (drag && drag.moved && targets.indexOf(sq) >= 0 && squareUnder(drag.x, drag.y) === sq) cls += " over";
       if (targets.indexOf(sq) >= 0) kids.push(p ? <div className="ring" /> : <div className="dot" />);
       if (col === 0) kids.push(<div className={light ? "coord rank cd" : "coord rank cl"}>{String((sq >> 4) + 1)}</div>);
       if (row === 7) kids.push(<div className={light ? "coord file cd" : "coord file cl"}>{"abcdefgh"[sq & 7]}</div>);
-      cells.push(<div className={cls} id={"s" + sq} style={{ left: col * SQ, top: row * SQ }} onClick={() => tap(sq)}>{kids}</div>);
+      cells.push(<div className={cls} id={"s" + sq} style={{ left: col * SQ, top: row * SQ }} onPointerDown={(info: any) => dragStart(sq, info)} onClick={() => tapSquare(sq)}>{kids}</div>);
     }
   }
   if (anim) {
@@ -309,7 +357,14 @@ function Board() {
     cells.push(<img className="piece flying" src={img(anim.piece)}
       style={{ left: rg.lerp(c0, c1, k) * SQ, top: rg.lerp(r0, r1, k) * SQ - lift }} />);
   }
-  return <div className="board">{cells}</div>;
+  // the dragged piece follows the finger, a little bigger and above it
+  const bb = rg.box("board");
+  if (drag && drag.moved && bb && g.b[drag.sq]) {
+    const z = SQ * 1.3;
+    cells.push(<img className="piece flying" src={img(g.b[drag.sq])}
+      style={{ left: drag.x - bb.x - z / 2, top: drag.y - bb.y - z * 0.8, width: z, height: z }} />);
+  }
+  return <div className="board" id="board">{cells}</div>;
 }
 
 // the pieces a side has taken, small
