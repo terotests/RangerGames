@@ -1,5 +1,5 @@
 // The game menu. The front page shows the sections (Älypelit, Korttipelit,
-// Tiedelabra, …); a tap opens the section's games as tiles, and a tap on a
+// Tiedelabra, Musiikki, …); a tap opens the section's games as tiles, and a tap on a
 // tile starts the game. Back from a game returns to the same section. A
 // game's section comes from "section" in its game.json, or else from
 // SECTION_OF below. In a section ⚙️ turns to the speech settings: a tap on a
@@ -25,6 +25,7 @@ const SECTIONS: Section[] = [
   { id: "seikkailu", icon: "🚀", color: "#ef476f", fi: "Seikkailut", en: "Adventures", es: "Aventuras" },
   { id: "rakennus", icon: "🔨", color: "#f77f00", fi: "Rakennuspelit", en: "Building", es: "Construcción" },
   { id: "tietokoneet", icon: "💻", color: "#3a86ff", fi: "Tietokoneet", en: "Computers", es: "Ordenadores" },
+  { id: "musiikki", icon: "🎵", color: "#d63384", fi: "Musiikki", en: "Music", es: "Música" },
   { id: "ladatut", icon: "📥", color: "#0f9d76", fi: "Ladatut", en: "Downloaded", es: "Descargados" },
   { id: "muut", icon: "🎈", color: "#7b2cbf", fi: "Muut", en: "Other", es: "Otros" },
 ];

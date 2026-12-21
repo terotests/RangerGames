@@ -198,7 +198,7 @@ pub struct GameInfo {
     /// in game.json: quiet unless turned on in the launcher's settings)
     pub speech: bool,
     /// the launcher's section: "aly", "kortit", "labra", "tutkimus", "opi",
-    /// "seikkailu" (empty: the launcher decides)
+    /// "seikkailu", "musiikki" (empty: the launcher decides)
     pub section: String,
     /// a picture for the launcher's tile, in the game's folder ("icon.png");
     /// `icon` (an emoji) is used where there is none
