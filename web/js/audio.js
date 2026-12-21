@@ -392,8 +392,8 @@
     }
   };
 
-  // rg.stopSound, rg.soundVolume, rg.pauseSound, rg.resumeSound:
-  // o = { h (0: every sound and the music), fade, volume }
+  // rg.stopSound, rg.soundVolume, rg.soundPitch, rg.pauseSound, rg.resumeSound:
+  // o = { h (0: every sound and the music), fade, volume, pitch }
   Audio.prototype.control = function (op, o) {
     var h = (o && o.h) || 0, fade = o && o.fade > 0 ? o.fade : 0, self = this;
     var m = this.music, tuneHit = m && m.tune && (!h || m.h === h);
@@ -417,6 +417,18 @@
         e.out.gain.cancelScheduledValues(t);
         e.out.gain.setValueAtTime(e.out.gain.value, t);
         if (fade) e.out.gain.linearRampToValueAtTime(e.level, t + fade); else e.out.gain.setValueAtTime(e.level, t);
+      });
+    } else if (op === "pitch") {
+      var p = Number(o.pitch) > 0 ? Number(o.pitch) : 1;
+      list.forEach(function (e) {
+        // keep the place in the file: t0 is when position 0 would have played
+        if (e.s) { var at = (t - e.t0) * (e.pitch || 1); e.t0 = t - at / p; }
+        e.pitch = p;
+        if (!e.s) return;
+        var r = e.s.playbackRate;
+        r.cancelScheduledValues(t);
+        r.setValueAtTime(r.value, t);
+        if (fade) r.linearRampToValueAtTime(p, t + fade); else r.setValueAtTime(p, t);
       });
     } else if (op === "pause") {
       if (tuneHit) m.paused = true;

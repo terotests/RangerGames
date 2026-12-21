@@ -96,6 +96,13 @@ var rg = {
     if (opts && opts.fade) o.fade = opts.fade;
     __soundCtl("volume", h, o);
   },
+  // sound h's speed and pitch together (1: as recorded, 2: an octave up),
+  // reached in opts.fade seconds: an engine's loop follows its rpm
+  soundPitch: function (h, pitch, opts) {
+    var o = { pitch: Number(pitch) > 0 ? Number(pitch) : 1 };
+    if (opts && opts.fade) o.fade = opts.fade;
+    __soundCtl("pitch", h, o);
+  },
   // holds sound h (all when left out) where it is; rg.resumeSound goes on
   pauseSound: function (h) { __soundCtl("pause", h, null); },
   resumeSound: function (h) { __soundCtl("resume", h, null); },
