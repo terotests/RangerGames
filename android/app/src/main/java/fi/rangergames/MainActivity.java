@@ -21,6 +21,8 @@ import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 
@@ -154,6 +156,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ru
         if (glView != null) root.addView(glView);
         root.addView(view);
         setContentView(root);
+        if (Build.VERSION.SDK_INT >= 31) {
+            root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+                @Override
+                public WindowInsets onApplyWindowInsets(View v, WindowInsets ins) {
+                    v.removeCallbacks(rehide);
+                    if (ins.isVisible(WindowInsets.Type.navigationBars()) || ins.isVisible(WindowInsets.Type.statusBars())) {
+                        v.postDelayed(rehide, 4000);
+                    }
+                    return v.onApplyWindowInsets(ins);
+                }
+            });
+        }
         immersive();
         // one game thread for the activity's life: the engine lives on it
         running = true;
@@ -161,7 +175,32 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ru
         thread.start();
     }
 
+    /** the bars hidden again a moment after a swipe brought them out (Android 12+) */
+    private final Runnable rehide = new Runnable() {
+        @Override
+        public void run() {
+            immersive();
+        }
+    };
+
+    /**
+     * Full screen, no status or navigation bar. On Android 12+ with
+     * BEHAVIOR_DEFAULT the system gestures work while the bars are hidden:
+     * one swipe from the side is Back (the old sticky immersive mode only
+     * brought the bars out, and Back needed a second swipe or a tap on the
+     * button in the bar that came out). A swipe that brings the bars out
+     * leaves them a few seconds for the Back button, then they hide again.
+     */
     private void immersive() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            getWindow().setDecorFitsSystemWindows(false);
+            WindowInsetsController c = getWindow().getInsetsController();
+            if (c != null) {
+                c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_DEFAULT);
+                c.hide(WindowInsets.Type.systemBars());
+            }
+            return;
+        }
         view.setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                 | View.SYSTEM_UI_FLAG_FULLSCREEN
                 | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
