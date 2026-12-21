@@ -59,6 +59,20 @@ final class Sound implements Runnable {
         // target; gone when it reaches 0 with stopAtZero
         double base = 1, gain = 1, target = 1, step;
         boolean stopAtZero;
+        // its speed (rg.sound's pitch, rg.soundPitch): samples a mixer sample,
+        // moving by rateStep a sample to rateTarget; frac is the place between two samples
+        double rate = 1, rateTarget = 1, rateStep, frac;
+
+        void rateTo(double to, double secs) {
+            rateTarget = to;
+            if (secs <= 0) {
+                rate = to;
+                rateStep = 0;
+            } else {
+                rateStep = (to - rate) / (secs * RATE);
+                if (rateStep == 0) rate = to;
+            }
+        }
 
         void fadeTo(double to, double secs) {
             target = to;
@@ -79,6 +93,8 @@ final class Sound implements Runnable {
         final double volume, fade;
         /** applies to the sounds asked for before it, not to later ones in the same buffer */
         final long upTo;
+        /** op "pitch": the speed asked for */
+        double pitch = 1;
 
         Ctl(String op, int h, double volume, double fade, long upTo) {
             this.upTo = upTo;
@@ -253,6 +269,7 @@ final class Sound implements Runnable {
                         o != null && o.optBoolean("queue", false));
                 askDelay = 0;
                 askOffset = 0;
+                askRate = 1;
                 break;
         }
     }
@@ -264,7 +281,12 @@ final class Sound implements Runnable {
     private void askTiming(JSONObject o) {
         askDelay = o != null ? Math.max(0, o.optDouble("delay", 0)) : 0;
         askOffset = o != null ? Math.max(0, o.optDouble("offset", 0)) : 0;
+        double p = o != null ? o.optDouble("pitch", 1) : 1;
+        askRate = p > 0 ? p : 1;
     }
+
+    /** rg.sound's pitch for a file (its speed), kept like askDelay */
+    private double askRate = 1;
 
     private void playFile(String name, double vol, int h, boolean loop, double fade, double base) {
         playFile(name, vol, h, loop, fade, base, false);
@@ -321,6 +343,7 @@ final class Sound implements Runnable {
         v.len = pcm.length;
         v.h = h;
         v.loop = loop;
+        v.rate = v.rateTarget = askRate;
         v.base = base;
         v.serial = ser;
         if (fade > 0) {
@@ -330,11 +353,14 @@ final class Sound implements Runnable {
         incoming.add(v);
     }
 
-    /** rg.stopSound and the rest: op "stop", "volume", "pause", "resume"; o { h (0: all), volume, fade }. */
+    /** rg.stopSound and the rest: op "stop", "volume", "pitch", "pause", "resume"; o { h (0: all), volume, pitch, fade }. */
     void control(String op, JSONObject o) {
         if (op.equals("stop") && (o == null || o.optInt("h", 0) == 0)) queueEnd = now;
         if (op.equals("stop")) markStopped(o != null ? o.optInt("h", 0) : 0);
-        ctls.add(new Ctl(op, o != null ? o.optInt("h", 0) : 0, o != null ? o.optDouble("volume", 1) : 1, o != null ? o.optDouble("fade", 0) : 0, serial));
+        Ctl c = new Ctl(op, o != null ? o.optInt("h", 0) : 0, o != null ? o.optDouble("volume", 1) : 1, o != null ? o.optDouble("fade", 0) : 0, serial);
+        double p = o != null ? o.optDouble("pitch", 1) : 1;
+        c.pitch = p > 0 ? p : 1;
+        ctls.add(c);
     }
 
     /** On the mixer thread: the controls asked for since the last buffer. */
@@ -366,6 +392,7 @@ final class Sound implements Runnable {
                     case "volume":
                         if (!v.stopAtZero) v.fadeTo(v.base > 0 ? c.volume / v.base : 1, c.fade);
                         break;
+                    case "pitch": v.rateTo(c.pitch, c.fade); break;
                     case "pause": v.held = true; break;
                     case "resume": v.held = false; break;
                     default: break;
@@ -837,7 +864,7 @@ final class Sound implements Runnable {
                                     done = true;
                                     break;
                                 }
-                                v.pos = 0;
+                                v.pos %= lim;
                             }
                             if (v.step != 0) {
                                 v.gain += v.step;
@@ -850,7 +877,26 @@ final class Sound implements Runnable {
                                 done = true;
                                 break;
                             }
-                            mix[s] += v.pcm[(int) v.pos++] / 32768.0 * v.vol * v.gain;
+                            double smp;
+                            if (v.rate == 1 && v.rateStep == 0 && v.frac == 0) smp = v.pcm[(int) v.pos++];
+                            else {
+                                // another speed: between two samples, linearly
+                                int i0 = (int) v.pos;
+                                int i1 = i0 + 1 < lim ? i0 + 1 : (v.loop && !more ? 0 : i0);
+                                smp = v.pcm[i0] + (v.pcm[i1] - v.pcm[i0]) * v.frac;
+                                if (v.rateStep != 0) {
+                                    v.rate += v.rateStep;
+                                    if (v.rateStep > 0 ? v.rate >= v.rateTarget : v.rate <= v.rateTarget) {
+                                        v.rate = v.rateTarget;
+                                        v.rateStep = 0;
+                                    }
+                                }
+                                v.frac += v.rate;
+                                long adv = (long) v.frac;
+                                v.frac -= adv;
+                                v.pos += adv;
+                            }
+                            mix[s] += smp / 32768.0 * v.vol * v.gain;
                         }
                         if (done) voices.remove(vi);
                         continue;
