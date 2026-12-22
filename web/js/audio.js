@@ -26,12 +26,24 @@
       this.master = this.ctx.createGain();
       this.master.gain.value = 0.5;
       this.master.connect(this.ctx.destination);
+      var self = this;
+      this.ctx.onstatechange = function () { self.startHeld(); };
     }
     if (this.ctx.state === "suspended") this.ctx.resume();
   };
 
   Audio.prototype.ready = function () {
     return this.ctx && this.ctx.state === "running" && !this.muted;
+  };
+
+  // Loops asked for while the context is still starting: the click that starts
+  // a game is often the page's first touch, and resume() takes a moment. They
+  // begin when it runs; a stop before that takes them back.
+  Audio.prototype.startHeld = function () {
+    if (!this.ready() || !this.held) return;
+    var list = this.held;
+    this.held = null;
+    for (var i = 0; i < list.length; i++) if (this.playing[list[i][1].h]) this.play(list[i][0], list[i][1]);
   };
 
   // one note: type, frequency from f0 to f1, length, volume
@@ -92,7 +104,14 @@
   };
 
   Audio.prototype.play = function (name, opts) {
-    if (!this.ready()) return;
+    if (!this.ready()) {
+      if (opts && opts.loop && opts.h && !this.muted) {
+        var v0 = opts.volume !== undefined ? opts.volume : 1;
+        this.playing[opts.h] = { h: opts.h, vol: v0, base: v0 };
+        (this.held = this.held || []).push([name, opts]);
+      }
+      return;
+    }
     this.fxAt = Date.now();
     var vol = opts && opts.volume !== undefined ? opts.volume : 1;
     var pitch = opts && opts.pitch ? opts.pitch : 1;
@@ -174,7 +193,7 @@
     var self = this;
     // the handle is known before the file is decoded: a stop, pause or
     // volume asked for meanwhile applies when it starts
-    if (h) this.playing[h] = { h: h, vol: vol, base: vol };
+    if (h && !(this.playing[h] && !this.playing[h].buf)) this.playing[h] = { h: h, vol: vol, base: vol };
     var go = function (buf) {
       var e = h ? self.playing[h] : { vol: vol };
       if (!e) return null;   // stopped before it could start
@@ -197,9 +216,10 @@
     if (have === undefined && /\.wav$/i.test(path)) {
       have = this.buffer(path);
       if (have === undefined && this.fetching && this.fetching[path]) {
-        // fetched from the server: played when it comes, if soon enough
+        // fetched from the server: played when it comes, if soon enough (a
+        // loop always: an engine or the wind is not late)
         var asked = Date.now();
-        this.fetching[path].then(function () { if (Date.now() - asked < 1500) go(self.buffers[path]); });
+        this.fetching[path].then(function () { if (loop || Date.now() - asked < 1500) go(self.buffers[path]); });
         return null;
       }
       if (!have) { delete this.buffers[path]; have = undefined; }
@@ -406,8 +426,7 @@
       list.forEach(function (e) { self.stopOne(e, fade); });
       return;
     }
-    if (!this.ctx) return;
-    var t = this.ctx.currentTime;
+    var t = this.ctx ? this.ctx.currentTime : 0;
     if (op === "volume") {
       var v = Math.max(0, Number(o.volume) || 0);
       if (tuneHit) m.vol = v;
