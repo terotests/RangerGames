@@ -166,7 +166,7 @@ function cardClass(i: number, answer: number) {
 
 function next1() { bq = bulkQuestion(step(), rnd); }
 
-function say1() { return ["ka_tarvitset", num(bq.need), "ka_keksia", "ka_mika_halvin"]; }
+function say1() { return ["ka_tarvitset", num(bq.need), "ka_keksia", bq.options.length === 2 ? "ka_kumpi_halvempi" : "ka_mika_halvin"]; }
 
 function Play1() {
   const out: any[] = [];
@@ -628,7 +628,8 @@ function onBack() { phase = "set"; walkers = []; back(); }
 function Play() {
   const out: any[] = [];
   const s = step();
-  const text = [rg.t("Mikä on halvin?", "Which is cheapest?", "¿Cuál es más barato?"), rg.t("Millä hinnalla eniten rahaa?", "Which price makes most money?", "¿Qué precio da más dinero?"),
+  const text = [(bq.options.length === 2 ? rg.t("Kumpi on halvempi ostaa?", "Which is cheaper to buy?", "¿Qué es más barato comprar?")
+    : rg.t("Miten ostat halvimmalla?", "How do you buy cheapest?", "¿Cómo compras más barato?")), rg.t("Millä hinnalla eniten rahaa?", "Which price makes most money?", "¿Qué precio da más dinero?"),
     s === 0 ? rg.t("Kannattaako mainostaa?", "Is an advert worth it?", "¿Vale la pena anunciar?") : rg.t("Montako mainosta kannattaa?", "How many adverts pay off?", "¿Cuántos anuncios valen la pena?"),
     rg.t("Päivä ", "Day ", "Día ") + (K.question + 1) + " / " + DAYS][K.level];
   for (const e of Header(text, () => instruct(), () => hint())) out.push(e);
