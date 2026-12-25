@@ -18,7 +18,8 @@ const TEXT: Record<string, T> = {
 
   // 1 Iso pussi
   ka_tarvitset: ["Tarvitset", "You need", "Necesitas"],
-  ka_mika_halvin: ["Mikä tapa on halvin?", "Which way is the cheapest?", "¿Qué forma es la más barata?"],
+  ka_kumpi_halvempi: ["Kumpi on halvempi ostaa?", "Which is cheaper to buy?", "¿Qué es más barato comprar?"],
+  ka_mika_halvin: ["Miten ostat ne halvimmalla?", "How do you buy them cheapest?", "¿Cómo las compras más barato?"],
   ka_iso_halvempi: ["Iso pussi on halvempi. Mitä enemmän ostat kerralla, sitä halvemmalla saat.", "The big bag is cheaper. The more you buy at once, the cheaper it gets.", "La bolsa grande es más barata. Cuanto más compras de una vez, más barato sale."],
   ka_vihje_kolikot: ["Laske kolikot. Halvimmassa on vähiten kolikoita.", "Count the coins. The cheapest has the fewest coins.", "Cuenta las monedas. El más barato tiene menos monedas."],
   ka_vihje_kerro: ["Laske, paljonko kaikki pussit maksavat yhteensä. Esimerkiksi kaksi pussia, jotka maksavat neljä euroa, maksavat kahdeksan euroa.", "Work out what all the bags cost together. For example two bags at four euros cost eight euros.", "Calcula cuánto cuestan todas las bolsas juntas. Por ejemplo, dos bolsas de cuatro euros cuestan ocho euros."],
