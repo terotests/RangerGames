@@ -205,6 +205,35 @@ nothing. The noise is worked out when the first layer is drawn (about half a
 second once). Code: Ranger3D crates/rg3d/src/clouds.rs, Ranger3D crates/rg_gl/src/clouds.rs,
 shaders/clouds/.
 
+## Trees
+
+`shape: "tree"` grows a tree with leaves, bark and shadow (a port of EZ-Tree,
+MIT; Ranger3D crates/rg3d/src/tree.rs). No files are needed:
+
+```js
+rg.three("scene", { wind: { x: 1, z: 0.3, strength: 0.5 } });   // or a number, 0..1
+rg.three("add", { id: "t", shape: "tree", preset: "birch", seed: 3, height: 12 });
+rg.three("add", { id: "forest", shape: "tree", preset: "spruce",  // one object, many trees
+  places: [[0, 0, -10, 0, 1], [6, 0, -14, 2, 0.8, "#ffe0c0"]] });  // x, y, z, turn, scale, tint
+```
+
+| option | |
+| --- | --- |
+| `preset` | `birch`, `maple`, `scots_pine`, `spruce`, `oak`, `ash`, `aspen`, `pine`, `bush`; EZ-Tree's own by size: `oak_small`, `oak_medium`, `oak_large` (also ash, aspen, pine), `bush_1`..`bush_3` |
+| `seed` | another tree of the same kind |
+| `height` | in the scene's units |
+| `leaves` | `false` for a bare tree, or a share of the leaves (0.5) |
+| `leafColor`, `barkColor` | e.g. `leafColor: "#d9731c"` for autumn |
+| `leaf`, `bark` | another kind's picture; `leafTexture`, `barkTexture`: the game's own |
+| `options` | EZ-Tree's settings over the preset's (JSON from its editor) |
+| `wind` | how much this object moves (1) |
+| `detail` | the finest level used: `high`, `medium`, `low` |
+
+Trees far off are drawn in coarser levels by their size on the screen, and
+trees of the same kind, seed and settings share their mesh: use a few seeds
+with many `places` for a forest. Growing one takes a moment, so add trees when
+the scene starts. EZ-Tree's trellis is not there.
+
 ## Level of detail
 
 Everything is drawn live every frame, in the form its size on the screen
