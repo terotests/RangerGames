@@ -32,4 +32,6 @@ Cloud needs `apt install libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri fonts-not
 
 - `games/<id>/`: game.json, game.tsx, style.css (API: crates/rg_engine/src/js/runtime.js, 3D: docs/three.md).
 - Engine 3D, shaders, GL renderer: github.com/terotests/Ranger3D (`.deps/Ranger3D`, pinned by `R3D_REV` in scripts/setup.sh); changes go there as PRs.
+- Menus, buttons, result panels: [docs/menus.md](docs/menus.md): what EVG paints (gradients, rims, lips,
+  gloss, text shadow) and three game-like styles with an example game. Read it before making any menu.
 - Whole-suite checks: `rg test games 600`, `cargo test -p rg_engine`.

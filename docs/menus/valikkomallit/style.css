@@ -1,0 +1,51 @@
+.screen { width: 100%; height: 100%; gradient-from: #2f4f9e; gradient-to: #121c40; align-items: center; justify-content: center; }
+.night { gradient-from: #1a1446; gradient-to: #05061a; }
+.rowall { flex-direction: row; gap: 36px; align-items: flex-start; }
+.dots { position: absolute; left: 0px; top: 0px; width: 100%; height: 100%; }
+.dot { position: absolute; width: 4px; height: 4px; border-radius: 2px; background-color: rgba(255,255,255,0.7); }
+
+/* shared pieces */
+.tx { align-items: center; }
+.tsh { position: absolute; left: 0px; top: 3px; width: 100%; text-align: center; font-weight: bold; }
+.tfg { text-align: center; font-weight: bold; }
+.gb { width: 230px; height: 58px; margin-top: 14px; border-radius: 22px; border-width: 3px; border-color: #ffffff; align-items: center; justify-content: center; shadow-radius: 0px; shadow-offset-y: 6px; }
+.gloss { position: absolute; left: 6%; top: 4px; width: 88%; height: 36%; border-radius: 12px; background-color: rgba(255,255,255,0.32); }
+.pwrap { align-items: center; }
+.panel { margin-top: 26px; padding: 44px 20px 24px 20px; border-radius: 30px; border-width: 6px; align-items: center; shadow-color: rgba(0,0,0,0.45); shadow-radius: 12px; shadow-offset-y: 8px; }
+.ribbon { position: absolute; top: 0px; width: 200px; height: 54px; border-radius: 20px; border-width: 4px; align-items: center; justify-content: center; shadow-radius: 0px; shadow-offset-y: 5px; }
+.rgloss { position: absolute; left: 6%; top: 4px; width: 88%; height: 34%; border-radius: 10px; background-color: rgba(255,255,255,0.3); }
+.xbtn { position: absolute; top: 30px; width: 48px; height: 48px; border-radius: 24px; border-width: 3px; align-items: center; justify-content: center; shadow-radius: 0px; shadow-offset-y: 4px; }
+.xgloss { position: absolute; left: 8px; top: 3px; width: 26px; height: 14px; border-radius: 8px; background-color: rgba(255,255,255,0.35); }
+
+/* 1. glossy cartoon: cream card, blue frame, candy buttons */
+.panel.cream { gradient-from: #fff8e4; gradient-to: #f2deb0; border-color: #2a8fd8; }
+.ribbon.cream { gradient-from: #8fd3ff; gradient-to: #2a8fd8; border-color: #ffffff; shadow-color: #1a4f9a; }
+.xbtn.cream { gradient-from: #ff9d8a; gradient-to: #e0473a; border-color: #ffffff; shadow-color: #962a20; }
+.row { width: 230px; height: 40px; flex-direction: row; align-items: center; justify-content: space-between; }
+.lab { font-size: 19px; font-weight: bold; color: #6b3d10; }
+.toggle { width: 64px; height: 32px; border-radius: 16px; background-color: #b9a27a; border-width: 2px; border-color: #8a7350; padding: 3px; }
+.toggle.on { background-color: #3fae2a; border-color: #1f7a1a; align-items: flex-end; }
+.knob { width: 24px; height: 24px; border-radius: 12px; gradient-from: #ffffff; gradient-to: #dfe6ec; }
+.green { gradient-from: #a6e86a; gradient-to: #34a82a; shadow-color: #1f7a1a; }
+.orange { gradient-from: #ffc45c; gradient-to: #f0841c; shadow-color: #b25a0c; }
+.blue { gradient-from: #7fd0ff; gradient-to: #2a7fdc; shadow-color: #1a4f9a; }
+
+/* 2. wood and gold: planks, gold frame and buttons, dark brown text */
+.panel.wood { gradient-from: #8a5a3a; gradient-to: #5e3b24; border-color: #f2c14e; }
+.plank { position: absolute; left: 0px; width: 100%; height: 3px; background-color: rgba(40,20,8,0.35); }
+.ribbon.wood { gradient-from: #ffe48a; gradient-to: #e0a024; border-color: #8a5a00; shadow-color: #6a4200; }
+.xbtn.wood { gradient-from: #ffe48a; gradient-to: #e0a024; border-color: #8a5a00; shadow-color: #6a4200; }
+.gold { gradient-from: #fff1a8; gradient-to: #f0b02a; border-color: #8a5a00; shadow-color: #6a4200; }
+.stars { margin-top: 14px; }
+
+/* 3. space glass: deep blue panel, cyan rim, violet buttons, green yes / red no */
+.panel.glass { gradient-from: #3a5ad8; gradient-to: #1a237a; border-color: #7fe3ff; shadow-color: rgba(120,200,255,0.45); shadow-radius: 18px; shadow-offset-y: 0px; }
+.ribbon.glass { gradient-from: #6f8cff; gradient-to: #3a3fd0; border-color: #7fe3ff; shadow-color: #141a5a; }
+.xbtn.glass { gradient-from: #ff7a9a; gradient-to: #d0284a; border-color: #ffffff; shadow-color: #6a0c22; }
+.violet { gradient-from: #c58bff; gradient-to: #7a3ae0; border-color: #e8d4ff; shadow-color: #3e1690; }
+.bar { width: 230px; height: 22px; border-radius: 11px; background-color: #0c1240; border-width: 2px; border-color: #7fe3ff; padding: 3px; }
+.barfill { height: 12px; border-radius: 6px; gradient-from: #b8ff6a; gradient-to: #3fbf2a; }
+.yesno { flex-direction: row; gap: 18px; }
+.gb.small { width: 84px; height: 58px; }
+.okgreen { gradient-from: #a6e86a; gradient-to: #34a82a; shadow-color: #1f7a1a; }
+.nored { gradient-from: #ff9d8a; gradient-to: #e0473a; shadow-color: #962a20; }

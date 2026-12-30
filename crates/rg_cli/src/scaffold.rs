@@ -122,6 +122,9 @@ are not a phone's; `--bench 60` on a Mac gives real GPU times.
 
 - Kids' games: big touch targets, readable without reading where possible,
   speech for instructions; do not repeat prompts.
+- Menus and buttons in a game-like style (gradient, white rim, lip, gloss,
+  text shadow): the repository's docs/menus.md. EVG has no box-shadow,
+  text-shadow or descendant selectors.
 - Nothing private (real names, faces, home locations) in a game that goes to Git.
 - Other people's pictures only with CC0 / PD / CC BY(-SA), credited in CREDITS.md.
 "##;
