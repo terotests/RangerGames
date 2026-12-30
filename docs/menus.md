@@ -59,7 +59,7 @@ const Btn = (id: string, cls: string, label: string, act: () => void, size = 22)
 .gb { width: 230px; height: 58px; margin-top: 14px; border-radius: 22px; border-width: 3px; border-color: #ffffff;
   align-items: center; justify-content: center; shadow-radius: 0px; shadow-offset-y: 6px; }
 .gloss { position: absolute; left: 6%; top: 4px; width: 88%; height: 36%; border-radius: 12px; background-color: rgba(255,255,255,0.32); }
-.green  { gradient-from: #6fcf3a; gradient-to: #1f8a1c; shadow-color: #135c12; }
+.green  { gradient-from: #3ea82a; gradient-to: #146b14; shadow-color: #0b450b; }
 .orange { gradient-from: #ffad3a; gradient-to: #e0680a; shadow-color: #8e4006; }
 .blue   { gradient-from: #52b4f5; gradient-to: #1a64c8; shadow-color: #123f82; }
 .red    { gradient-from: #ff7a66; gradient-to: #c8301f; shadow-color: #7a1a10; }
@@ -109,7 +109,7 @@ Pick one per game and use it on every screen: start menu, pause, results.
   not on a blank page. Put the title on top and the panel at the bottom where
   thumbs reach it.
 - The title is a plaque (gradient, white rim, lip) with big bold text, not bare text.
-- Contrast: white text needs a dark enough button (green ends at `#1f8a1c`, blue at `#1a64c8`)
+- Contrast: white text needs a dark enough button (green ends at `#146b14`, blue at `#1a64c8`)
   and a strong text shadow (`rgba(0,25,40,0.7)`), 2–3 px down. Big score numbers get no offset
   shadow (it looks smeared): one solid dark colour on a light panel, gold on a dark one.
 - Big touch targets: at least 56 px high; the main button 64–70 px.

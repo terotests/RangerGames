@@ -26,7 +26,7 @@
 .toggle { width: 64px; height: 32px; border-radius: 16px; background-color: #b9a27a; border-width: 2px; border-color: #8a7350; padding: 3px; }
 .toggle.on { background-color: #3fae2a; border-color: #1f7a1a; align-items: flex-end; }
 .knob { width: 24px; height: 24px; border-radius: 12px; gradient-from: #ffffff; gradient-to: #dfe6ec; }
-.green { gradient-from: #6fcf3a; gradient-to: #1f8a1c; shadow-color: #135c12; }
+.green { gradient-from: #3ea82a; gradient-to: #146b14; shadow-color: #0b450b; }
 .orange { gradient-from: #ffad3a; gradient-to: #e0680a; shadow-color: #8e4006; }
 .blue { gradient-from: #52b4f5; gradient-to: #1a64c8; shadow-color: #123f82; }
 
@@ -47,5 +47,5 @@
 .barfill { height: 12px; border-radius: 6px; gradient-from: #b8ff6a; gradient-to: #3fbf2a; }
 .yesno { flex-direction: row; gap: 18px; }
 .gb.small { width: 84px; height: 58px; }
-.okgreen { gradient-from: #6fcf3a; gradient-to: #1f8a1c; shadow-color: #135c12; }
+.okgreen { gradient-from: #3ea82a; gradient-to: #146b14; shadow-color: #0b450b; }
 .nored { gradient-from: #ff7a66; gradient-to: #c8301f; shadow-color: #7a1a10; }
