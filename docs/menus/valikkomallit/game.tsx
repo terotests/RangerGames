@@ -4,13 +4,13 @@
 
 // Text with a drop shadow. EVG has no text-shadow and matches no descendant
 // selectors, so size and colours go inline.
-const T = (s: string, size = 24, fg = "#ffffff", sh = "rgba(0,40,70,0.45)") => <div className="tx">
+const T = (s: string, size = 24, fg = "#ffffff", sh = "rgba(0,25,40,0.7)") => <div className="tx">
   <div className="tsh" style={{ fontSize: size, color: sh, top: Math.max(2, Math.round(size / 10)) }}>{s}</div>
   <div className="tfg" style={{ fontSize: size, color: fg }}>{s}</div></div>;
 
 // A pressable button: gradient + white rim + lip (shadow-offset-y, radius 0) + gloss strip.
 let pressed = "", pressT = 0;
-const Btn = (id: string, cls: string, label: string, size = 22, fg = "#ffffff", sh = "rgba(0,40,70,0.45)") =>
+const Btn = (id: string, cls: string, label: string, size = 22, fg = "#ffffff", sh = "rgba(0,25,40,0.7)") =>
   <div className={"gb " + cls} id={id} style={pressed === id ? { transform: "scale(0.92)" } : {}}
        onClick={() => { pressed = id; pressT = 0.18; rg.sound("click"); }}>
     <div className="gloss" />{T(label, size, fg, sh)}</div>;
