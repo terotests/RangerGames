@@ -20,15 +20,15 @@
 /* 1. glossy cartoon: cream card, blue frame, candy buttons */
 .panel.cream { gradient-from: #fff8e4; gradient-to: #f2deb0; border-color: #2a8fd8; }
 .ribbon.cream { gradient-from: #8fd3ff; gradient-to: #2a8fd8; border-color: #ffffff; shadow-color: #1a4f9a; }
-.xbtn.cream { gradient-from: #ff9d8a; gradient-to: #e0473a; border-color: #ffffff; shadow-color: #962a20; }
+.xbtn.cream { gradient-from: #ff7a66; gradient-to: #c8301f; border-color: #ffffff; shadow-color: #962a20; }
 .row { width: 230px; height: 40px; flex-direction: row; align-items: center; justify-content: space-between; }
 .lab { font-size: 19px; font-weight: bold; color: #6b3d10; }
 .toggle { width: 64px; height: 32px; border-radius: 16px; background-color: #b9a27a; border-width: 2px; border-color: #8a7350; padding: 3px; }
 .toggle.on { background-color: #3fae2a; border-color: #1f7a1a; align-items: flex-end; }
 .knob { width: 24px; height: 24px; border-radius: 12px; gradient-from: #ffffff; gradient-to: #dfe6ec; }
-.green { gradient-from: #a6e86a; gradient-to: #34a82a; shadow-color: #1f7a1a; }
-.orange { gradient-from: #ffc45c; gradient-to: #f0841c; shadow-color: #b25a0c; }
-.blue { gradient-from: #7fd0ff; gradient-to: #2a7fdc; shadow-color: #1a4f9a; }
+.green { gradient-from: #3ea82a; gradient-to: #146b14; shadow-color: #0b450b; }
+.orange { gradient-from: #ffad3a; gradient-to: #e0680a; shadow-color: #8e4006; }
+.blue { gradient-from: #52b4f5; gradient-to: #1a64c8; shadow-color: #123f82; }
 
 /* 2. wood and gold: planks, gold frame and buttons, dark brown text */
 .panel.wood { gradient-from: #8a5a3a; gradient-to: #5e3b24; border-color: #f2c14e; }
@@ -42,10 +42,10 @@
 .panel.glass { gradient-from: #3a5ad8; gradient-to: #1a237a; border-color: #7fe3ff; shadow-color: rgba(120,200,255,0.45); shadow-radius: 18px; shadow-offset-y: 0px; }
 .ribbon.glass { gradient-from: #6f8cff; gradient-to: #3a3fd0; border-color: #7fe3ff; shadow-color: #141a5a; }
 .xbtn.glass { gradient-from: #ff7a9a; gradient-to: #d0284a; border-color: #ffffff; shadow-color: #6a0c22; }
-.violet { gradient-from: #c58bff; gradient-to: #7a3ae0; border-color: #e8d4ff; shadow-color: #3e1690; }
+.violet { gradient-from: #a76af0; gradient-to: #5f24c4; border-color: #e8d4ff; shadow-color: #300e78; }
 .bar { width: 230px; height: 22px; border-radius: 11px; background-color: #0c1240; border-width: 2px; border-color: #7fe3ff; padding: 3px; }
 .barfill { height: 12px; border-radius: 6px; gradient-from: #b8ff6a; gradient-to: #3fbf2a; }
 .yesno { flex-direction: row; gap: 18px; }
 .gb.small { width: 84px; height: 58px; }
-.okgreen { gradient-from: #a6e86a; gradient-to: #34a82a; shadow-color: #1f7a1a; }
-.nored { gradient-from: #ff9d8a; gradient-to: #e0473a; shadow-color: #962a20; }
+.okgreen { gradient-from: #3ea82a; gradient-to: #146b14; shadow-color: #0b450b; }
+.nored { gradient-from: #ff7a66; gradient-to: #c8301f; shadow-color: #7a1a10; }

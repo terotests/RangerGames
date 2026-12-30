@@ -45,7 +45,7 @@ panel in the tree.
 does most of the work:
 
 ```tsx
-const T = (s: string, size = 24, fg = "#ffffff", sh = "rgba(0,40,70,0.45)") => <div className="tx">
+const T = (s: string, size = 24, fg = "#ffffff", sh = "rgba(0,25,40,0.7)") => <div className="tx">
   <div className="tsh" style={{ fontSize: size, color: sh, top: Math.max(2, Math.round(size / 10)) }}>{s}</div>
   <div className="tfg" style={{ fontSize: size, color: fg }}>{s}</div></div>;
 const Btn = (id: string, cls: string, label: string, act: () => void, size = 22) =>
@@ -59,10 +59,10 @@ const Btn = (id: string, cls: string, label: string, act: () => void, size = 22)
 .gb { width: 230px; height: 58px; margin-top: 14px; border-radius: 22px; border-width: 3px; border-color: #ffffff;
   align-items: center; justify-content: center; shadow-radius: 0px; shadow-offset-y: 6px; }
 .gloss { position: absolute; left: 6%; top: 4px; width: 88%; height: 36%; border-radius: 12px; background-color: rgba(255,255,255,0.32); }
-.green  { gradient-from: #a6e86a; gradient-to: #34a82a; shadow-color: #1f7a1a; }
-.orange { gradient-from: #ffc45c; gradient-to: #f0841c; shadow-color: #b25a0c; }
-.blue   { gradient-from: #7fd0ff; gradient-to: #2a7fdc; shadow-color: #1a4f9a; }
-.red    { gradient-from: #ff9d8a; gradient-to: #e0473a; shadow-color: #962a20; }
+.green  { gradient-from: #3ea82a; gradient-to: #146b14; shadow-color: #0b450b; }
+.orange { gradient-from: #ffad3a; gradient-to: #e0680a; shadow-color: #8e4006; }
+.blue   { gradient-from: #52b4f5; gradient-to: #1a64c8; shadow-color: #123f82; }
+.red    { gradient-from: #ff7a66; gradient-to: #c8301f; shadow-color: #7a1a10; }
 ```
 
 Colour rule: gradient from a light tint to the base colour, lip = the base
@@ -91,7 +91,7 @@ level/choice, red = back/close/no. One big main button (Play), the rest smaller.
 
 **Inset box** for numbers and results inside a panel: a slightly darker shade
 of the panel with a thin border (`background-color: #ecd59f; border-width: 2px; border-color: #d4b06a;`).
-Labels in the panel's dark brown, values in the frame's blue.
+Labels in the panel's dark brown, values in the frame's blue. Put each row's emoji in its own fixed-width box (30 px): emoji draw at different widths, and an emoji glued to the label makes the labels zigzag.
 
 **Toggle, progress bar, stars**: see the example game (`.toggle`, `.bar`, `★ ★ ☆` with `T`).
 
@@ -109,6 +109,9 @@ Pick one per game and use it on every screen: start menu, pause, results.
   not on a blank page. Put the title on top and the panel at the bottom where
   thumbs reach it.
 - The title is a plaque (gradient, white rim, lip) with big bold text, not bare text.
+- Contrast: white text needs a dark enough button (green ends at `#146b14`, blue at `#1a64c8`)
+  and a strong text shadow (`rgba(0,25,40,0.7)`), 2–3 px down. Big score numbers get no offset
+  shadow (it looks smeared): one solid dark colour on a light panel, gold on a dark one.
 - Big touch targets: at least 56 px high; the main button 64–70 px.
 - Every tap shows: scale the pressed element to ~0.92 for 0.18 s.
 - Results panel: big score with a gold text shadow, an inset with the numbers,
