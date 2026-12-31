@@ -361,6 +361,12 @@ pub struct Engine {
     /// the host installs games from the download list (rg.store: the
     /// "store" commands and sensor events)
     pub store: bool,
+    /// a fixed world for the CLI's runs (rg shot / rec / test / check):
+    /// Math.random seeded and Date.now / new Date() on the game's own clock
+    /// from `fixed_date` (ms since 1970), so the same command gives the same
+    /// picture. The phone and the web keep the real ones.
+    pub fixed_world: bool,
+    pub fixed_date: f64,
     /// the host draws a planet's `detail` pictures (a sphere command with a
     /// window, 24 numbers)
     pub detail: bool,
@@ -479,6 +485,9 @@ impl Engine {
             off_y: 0.0,
             time: 0.0,
             seed: 1,
+            fixed_world: false,
+            // 2026-06-15 (a Monday) 12:00 UTC
+            fixed_date: 1781524800000.0,
             clock: FrameClock::new(),
             anims: Rc::new(RefCell::new(Anims::new())),
         }
@@ -878,6 +887,12 @@ impl Engine {
         }
         if let Err(e) = s.eval(script::RUNTIME, "runtime.js") {
             return self.fail(e);
+        }
+        if self.fixed_world {
+            let src = format!("{}\n__rgFixedWorld({}, {});", script::FIXED, self.seed, self.fixed_date);
+            if let Err(e) = s.eval(&src, "fixed.js") {
+                return self.fail(e);
+            }
         }
         if self.dom_on {
             if let Err(e) = s.eval(script::DOM, "dom.js") {

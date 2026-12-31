@@ -11,6 +11,8 @@ pub const RUNTIME: &str = include_str!("js/runtime.js");
 pub const THREE: &str = include_str!("js/three.js");
 /// animations on the engine's clock (rg.animate, rg.sequence, rg.clock, rg.spring), run after three.js
 pub const ANIM: &str = include_str!("js/anim.js");
+/// the CLI's fixed world (seeded Math.random, Date on the game clock), only with Engine::fixed_world
+pub const FIXED: &str = include_str!("js/fixed.js");
 /// the element tree into RangerDOM's document (only with Engine::dom)
 pub const DOM: &str = include_str!("js/dom.js");
 

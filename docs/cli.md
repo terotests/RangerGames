@@ -34,6 +34,14 @@ rg shot games mygame --at 5 --vr                                   # a Quest's t
 
 - Time advances in fixed 1/60 s steps and `rg.random` is seeded, so the same
   command gives the same picture.
+- The CLI's runs (`shot`, `rec`, `test`, `check`, `run` with a frame count)
+  also fix the rest of the world: `Math.random` is seeded and `Date.now()` /
+  `new Date()` read the game's own clock from 2026-06-15 12:00 UTC (a Monday),
+  each call at least 1 ms after the last, so a time-budget loop ends after a
+  fixed number of rounds. `RG_DATE=2027-01-01` starts on another day,
+  `RG_FIXED=0` keeps the real clock and randomness. The `rg run` window and
+  the devices always use the real ones. `rg check` prints a `note:` with the
+  lines that read them.
 - The frame is painted by `rg_gl` (from Ranger3D) exactly as on the phone,
   the Quest and the web (by default; `?gl=0` is the old Canvas painter): shaders, meshes, normal maps, shadows,
   clouds, particles, blur. Pictures (PNG, JPEG, WebP) and text (a system font,
@@ -188,7 +196,8 @@ libEGL and libGLESv2 are opened at run time (crates/rg_gl `native`):
 3. **`--sheet` for anything that moves**: a single still hides timing bugs.
 4. **`rg compare` before and after** a refactor or a Ranger3D bump: 0 % is the proof.
 5. **Determinism:** fixed 1/60 s steps and seeded `rg.random`; use `rg.random`
-   (not `Math.random`) and the game's `dt` (not the clock).
+   (not `Math.random`) and the game's `dt` (not the clock). The CLI fixes
+   `Math.random` and `Date` too, but a device does not (`rg check` notes them).
 6. **Times:** cloud GL is llvmpipe (picture right, GL times not); measure on a
    Mac with `--bench 120`, or on the phone.
 7. **Finish on a device:** sound, speech, vibration and touch feel are not in

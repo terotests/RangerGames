@@ -63,6 +63,14 @@ fn engine_for(games: &str) -> Engine {
         .and_then(|v| v.split_once('x').map(|(a, b)| (a.parse().unwrap_or(360.0), b.parse().unwrap_or(640.0))))
         .unwrap_or((360.0, 640.0));
     e.resize(w, h);
+    // a fixed world (rg_engine js/fixed.js): Math.random seeded, Date.now and
+    // new Date() on the game's clock from 2026-06-15 12:00 UTC, so a shot,
+    // a recording or a test gives the same result every run. RG_DATE=YYYY-MM-DD
+    // starts the clock on another day (noon UTC); RG_FIXED=0 keeps the real ones.
+    e.fixed_world = std::env::var("RG_FIXED").map(|v| v != "0").unwrap_or(true);
+    if let Some(ms) = std::env::var("RG_DATE").ok().and_then(|d| date_ms(&d)) {
+        e.fixed_date = ms;
+    }
     // RG_GL=1: as the Android and web hosts that paint everything with GL
     // (the 3D's triangles and layers made as there)
     if std::env::var("RG_GL").is_ok() {
@@ -70,6 +78,21 @@ fn engine_for(games: &str) -> Engine {
         e.gl_all = true;
     }
     e
+}
+
+/// "YYYY-MM-DD" as ms since 1970 at 12:00 UTC (days_from_civil).
+fn date_ms(d: &str) -> Option<f64> {
+    let p: Vec<i64> = d.split('-').map(|x| x.parse().ok()).collect::<Option<Vec<i64>>>()?;
+    if p.len() != 3 || p[1] < 1 || p[1] > 12 || p[2] < 1 || p[2] > 31 {
+        return None;
+    }
+    let (y, m, day) = (if p[1] <= 2 { p[0] - 1 } else { p[0] }, p[1], p[2]);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some((days * 86400000 + 12 * 3600000) as f64)
 }
 
 fn print_log(e: &mut Engine) {
@@ -494,8 +517,36 @@ fn check(args: &[String]) -> i32 {
         for w in warn.iter().take(5) {
             println!("  log: {}", w);
         }
+        if let Some(info) = probe.games().iter().find(|g| &g.id == id) {
+            let wall = wall_world(&e, &info.dir);
+            if !wall.is_empty() {
+                println!("  note: {} (rg shot/rec/test fix them; on the phone they differ every run: rg.random and dt do not)", wall.join(", "));
+            }
+        }
     }
     if failed > 0 { 1 } else { 0 }
+}
+
+/// Where a game reads the wall clock or unseeded randomness: "Math.random
+/// game.tsx:12". The CLI's fixed world makes those runs repeatable; on a
+/// device they are not, so a test that passes here can differ there.
+fn wall_world(e: &Engine, dir: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for p in e.vfs.walk(dir) {
+        if ![".ts", ".tsx", ".js", ".jsx"].iter().any(|x| p.ends_with(x)) {
+            continue;
+        }
+        let rel = p[dir.len() + 1..].to_string();
+        for (i, line) in e.vfs.read_text(&p).lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            for what in ["Math.random", "Date.now", "new Date("] {
+                if code.contains(what) && found.len() < 6 {
+                    found.push(format!("{} {}:{}", what.trim_end_matches('('), rel, i + 1));
+                }
+            }
+        }
+    }
+    found
 }
 
 fn main() {
@@ -509,7 +560,9 @@ fn main() {
         }
         Some("run") => match window::parse(&args[1..]) {
             Ok(o) => {
-                let e = engine_for(&o.games);
+                let mut e = engine_for(&o.games);
+                // the window is played by a person: the real clock and randomness
+                e.fixed_world = false;
                 window::run(o, e)
             }
             Err(m) => {
