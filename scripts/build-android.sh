@@ -19,6 +19,10 @@
 #   RG_APP_START=solarpilot              the app opens this game in the launcher's
 #                                        place (/games/_app.json; Back closes the app);
 #                                        with game.json "xr" it opens in VR on a headset
+#   RG_APP_ICON=/path/icon.xml           the icon under the name (an Android vector drawable
+#                                        or a PNG); by default the started game's own
+#                                        android-icon.xml or android-icon.png if it has one,
+#                                        else RangerGames' icon
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -90,6 +94,22 @@ if [[ ! -f "$ASSETS/fonts/Fredoka.ttf" ]]; then
   curl -sSfL -o "$ASSETS/fonts/Fredoka.ttf" "https://github.com/google/fonts/raw/main/ofl/fredoka/Fredoka%5Bwdth,wght%5D.ttf" \
     && curl -sSfL -o "$ASSETS/fonts/OFL.txt" "https://github.com/google/fonts/raw/main/ofl/fredoka/OFL.txt" \
     || echo "note: Fredoka not downloaded (offline?): the app uses the system font"
+fi
+# a one-game app's own icon: into the release build's resources, which take
+# the place of src/main's icon (removed again after the build)
+ICON="${RG_APP_ICON:-}"
+if [[ -z "$ICON" && -n "${RG_APP_START:-}" ]]; then
+  for f in "$GAMES/$RG_APP_START/android-icon.xml" "$GAMES/$RG_APP_START/android-icon.png"; do
+    if [[ -f "$f" ]]; then ICON="$f"; break; fi
+  done
+fi
+REL="$(pwd)/android/app/src/release"
+REL_RES="$REL/res/drawable"
+rm -rf "$REL"
+if [[ -n "$ICON" ]]; then
+  mkdir -p "$REL_RES"
+  cp "$ICON" "$REL_RES/icon.${ICON##*.}"
+  trap 'rm -rf "$STAGE" "$REL"' EXIT
 fi
 cd android
 gradle --no-daemon assembleRelease -PappId="${RG_APP_ID:-fi.rangergames}" -PappName="${RG_APP_NAME:-RangerGames}"
